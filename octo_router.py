@@ -180,19 +180,6 @@ class AtomicInjector:
                 logger.error(f"❌ [Injector] Physical injection failed: {e}")
                 return False
 
-def _octo_app_api(method, path, payload=None):
-    """Call the local octo_app_gateway management API (127.0.0.1 + X-Local-Token). Returns (ok, dict)."""
-    try:
-        import config
-        with open(os.path.join(config.OCTO_APP_STATE_DIR, '.local_token'), 'r') as f:
-            token = f.read().strip()
-        resp = requests.request(method, f"http://127.0.0.1:{config.OCTO_APP_GATEWAY_PORT}{path}", json=payload,
-                                headers={'X-Local-Token': token}, timeout=10)
-        d = resp.json()
-        return resp.status_code == 200 and d.get('status') == 'success', d
-    except Exception as e:
-        return False, {'error': type(e).__name__}
-
 
 class CommandHandler:
     def __init__(self, injector: AtomicInjector, notifier: MatrixNotifier, awake=None):
@@ -441,8 +428,6 @@ Here is the current status of {target}, please analyze...
                 else:
                     self.notifier.notify(msg.source, 'custom', {'content': f'❌ Cannot find Agent in config: {target_name}'})
             return True
-        elif any(is_cmd(cmd_content, c) for c in ('/app_devices', '/app_revoke')):
-            return self._handle_octo_app_cmd(msg, cmd_content)
         elif is_cmd(cmd_content, '/capture'):
             parts = content.split()
             if len(parts) > 1:
@@ -540,31 +525,6 @@ Message from {MATRIX_USERNAME}:
             self._send_connected_ack(msg, target_agent, timestamp)
 
         return success
-
-    def _handle_octo_app_cmd(self, msg, cmd_content):
-        """Octo App device management (list, revoke). The App itself cannot issue it. Registration goes through the setup wizard (authorization code and credential written to .env), not through chat pairing."""
-        def say(text): self.notifier.notify(msg.source, 'custom', {'content': text})
-        if msg.source == 'octo_app':
-            say('⛔ This command cannot be issued from the App')
-            return True
-        parts = cmd_content.split()
-        cmd, arg = parts[0], (parts[1] if len(parts) > 1 else '')
-        if cmd == '/app_devices':
-            ok, d = _octo_app_api('GET', '/devices')
-            if not ok:
-                say('❌ Could not get the device list')
-            elif not d.get('devices'):
-                say('No App device has connected yet')
-            else:
-                lines = [f"{html.escape(x['name'])} <code>{x['device_id']}</code> last online: " + (datetime.fromtimestamp(x['last_seen']).strftime('%m-%d %H:%M') if x['last_seen'] else 'never') for x in d['devices']]
-                say('📱 App devices:\n' + '\n'.join(lines))
-        elif cmd == '/app_revoke':
-            if not arg:
-                say('Usage: /app_revoke <device-id> (see /app_devices)')
-            else:
-                ok, d = _octo_app_api('POST', '/devices/revoke', {'device_id': arg})
-                say('✅ Device revoked' if ok else f"❌ Revoke failed: {d.get('error', 'no response from the gateway')}")
-        return True
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
