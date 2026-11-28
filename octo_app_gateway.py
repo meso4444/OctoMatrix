@@ -62,16 +62,11 @@ INNER_MAX = noise.MAX_MESSAGE - noise.TAG_LEN   # 加密通道內單一訊框(JS
 RELAY_PING_SEC = int(os.environ.get('OCTO_APP_RELAY_PING_SEC', '60'))   # 每隔幾秒送一個要由中繼物件(Durable Object)本身回 pong 的應用層 ping;協定層 heartbeat 會被邊緣代答,邊緣活著不代表中繼物件活著
 RELAY_PONG_SEC = int(os.environ.get('OCTO_APP_RELAY_PONG_SEC', '15'))   # ping 送出後幾秒沒收到 pong,就判定這條中繼連線半死,關掉重連
 HB_SEC = int(os.environ.get('OCTO_APP_HB_SEC', '60'))   # 每隔幾秒對每條已握手的手機連線送一個加密心跳(手機 10 分鐘沒收到就知道這台 VM 沒在服務)
-PAIR_TTL = 300                 # 配對碼有效秒數
-PAIR_MAX_WRONG = 3             # 同一配對碼最多猜錯次數
-PAIR_PENDING_TTL = 300         # 等待使用者核准的秒數
 CHALLENGE_TTL = 30
 TEXT_MAX = 4000
 OUTQ_MAX = 2500                # 每裝置離線佇列訊框數上限(超過丟最舊)
 OUTQ_MAX_BYTES = 64 * 1024 * 1024
 OUTQ_TTL = 86400               # 離線佇列存活秒數
-CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'   # 去掉易混淆字元
-CODE_LEN = 10
 
 AGENT_HOME_BASE = os.environ.get('OCTO_AGENT_HOME') or os.path.join(script_dir, 'agent_home')
 FILE_RAW_MAX = 36 * 1024          # 單一訊框可帶的檔案大小(貼圖與頭像約 7KB)，超過的由 notifier 端改成文字通知
@@ -281,20 +276,9 @@ class Devices:
         self.data[device_id] = {'name': name, 'pub': pub_b64, 'created': int(time.time()), 'last_seen': 0, 'c_seq': 0, 's_seq': 0}
         self.save()
 
-    def remove(self, device_id):
-        if self.data.pop(device_id, None) is not None:
-            self.save()
-            return True
-        return False
-
 
 def device_id_from_pub(pub_raw: bytes) -> str:
     return hashlib.sha256(pub_raw).hexdigest()[:16]
-
-
-def sas_for(code: str, pub_raw: bytes, vm_id: str) -> str:
-    h = hashlib.sha256(b'octo-sas-v1|' + code.encode() + b'|' + pub_raw + b'|' + vm_id.encode()).hexdigest()
-    return f'{int(h[:12], 16) % 1000000:06d}'
 
 
 def verify_sig(pub_raw: bytes, message: bytes, sig_raw: bytes) -> bool:
@@ -323,8 +307,6 @@ class Gateway:
         self.relay_ws = None
         self.conns = {}               # relay cid -> device_id (已驗證)
         self.pending_auth = {}        # cid -> (device_id, nonce, expires)
-        self.pairing = None           # {'code', 'expires', 'wrong'}
-        self.pending_pair = {}        # sas -> {'cid','device_id','name','pub','expires'}
         try:
             self.outq = OutQueue(os.path.join(STATE_DIR, 'outq.db'), OUTQ_MAX, OUTQ_MAX_BYTES, OUTQ_TTL)
         except Exception as e:                      # 佇列不可用時只失去離線補送，不影響即時收發
@@ -541,7 +523,7 @@ class Gateway:
             log.warning('e2e decrypt failed, session dropped')
             await self.relay_send({'c': cid, 'f': {'t': 'nack', 'reason': 'session_reset'}})
             return
-        if inner.get('t') in ('hello', 'auth', 'pair', 'nh', 'ne'):
+        if inner.get('t') in ('hello', 'auth', 'nh', 'ne'):
             return
         await self.dispatch(cid, inner)
 
@@ -551,8 +533,6 @@ class Gateway:
             await self.on_hello(cid, f)
         elif t == 'auth':
             await self.on_auth(cid, f)
-        elif t == 'pair':
-            await self.on_pair(cid, f)
         elif t == 'ack':
             await self.on_ack(cid, f)
         elif t == 'msg':
@@ -611,36 +591,6 @@ class Gateway:
         log.info('device authed id=%s', dev_id)
         await self.reply(cid, {'t': 'auth_ok', 'device_id': dev_id, 'last_c_seq': dev['c_seq']})
         await self.resend_queue(cid, dev_id)
-
-    async def on_pair(self, cid, f):
-        p = self.pairing
-        if not p or time.time() > p['expires']:
-            self.pairing = None
-            await self.reply(cid, {'t': 'pair_denied', 'reason': 'no_active_pairing'})
-            return
-        code = str(f.get('code', '')).strip().upper()
-        if not hmac.compare_digest(code.encode(), p['code'].encode()):
-            p['wrong'] += 1
-            log.warning('pair wrong code (%d/%d)', p['wrong'], PAIR_MAX_WRONG)
-            if p['wrong'] >= PAIR_MAX_WRONG:
-                self.pairing = None
-                await self.notify_owner('⚠️ The pairing code was guessed wrong 3 times and is void. If this was not you, someone may be trying to pair.')
-            await self.reply(cid, {'t': 'pair_denied', 'reason': 'bad_code'})
-            return
-        try:
-            pub_raw = b64d(str(f.get('pub', '')))
-            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), pub_raw)
-        except Exception:
-            await self.reply(cid, {'t': 'pair_denied', 'reason': 'bad_key'})
-            return
-        name = str(f.get('name', 'device'))[:40]
-        self.pairing = None                                 # 配對碼單次使用
-        sas = sas_for(code, pub_raw, self.vm_id)
-        self.pending_pair = {sas: {'cid': cid, 'device_id': device_id_from_pub(pub_raw), 'name': name, 'pub': b64e(pub_raw),
-                                   'expires': time.time() + PAIR_PENDING_TTL}}
-        await self.reply(cid, {'t': 'pair_pending', 'sas': sas})
-        await self.notify_owner(f'🔐 A new device requests pairing: {html.escape(name)}\nConfirmation code: {sas}\n'
-                                f'The App shows the same code; if both match, reply /app_approve {sas} to approve; if this is not you, reply /app_cancel. Valid for 5 minutes.')
 
     def _hist_query(self, room, f):
         """依模式查歷史，回傳要併進回覆的欄位。mb/ma = 這批結果之前/之後還有沒有(App 據此決定能不能繼續往前/往後滑)。"""
@@ -1034,58 +984,6 @@ class Gateway:
         n = await self.send_to_devices(text[:TEXT_MAX * 4], target, agent, file, fmt)
         return web.json_response({'status': 'success' if n else 'failed', 'sent': n}, status=200 if n else 404)
 
-    async def api_pair_start(self, request):
-        if not self._auth(request):
-            return web.json_response({'status': 'forbidden'}, status=403)
-        if self.e2e:
-            return web.json_response({'status': 'failed', 'error': 'e2e_mode'}, status=409)   # E2E 模式不用配對碼：App token 就是配對
-        code = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LEN))
-        self.pairing = {'code': code, 'expires': time.time() + PAIR_TTL, 'wrong': 0}
-        self.pending_pair = {}
-        log.info('pairing started (ttl=%ds)', PAIR_TTL)
-        return web.json_response({'status': 'success', 'code': code, 'ttl': PAIR_TTL, 'vm_id': self.vm_id})
-
-    async def api_pair_approve(self, request):
-        if not self._auth(request):
-            return web.json_response({'status': 'forbidden'}, status=403)
-        sas = str((await request.json()).get('sas', '')).strip()
-        p = self.pending_pair.get(sas)
-        if not p or time.time() > p['expires']:
-            return web.json_response({'status': 'failed', 'error': 'no_pending'}, status=404)
-        del self.pending_pair[sas]
-        self.devices.add(p['device_id'], p['name'], p['pub'])
-        log.info('device paired id=%s', p['device_id'])
-        await self.reply(p['cid'], {'t': 'pair_ok', 'device_id': p['device_id']})
-        return web.json_response({'status': 'success', 'device_id': p['device_id'], 'name': p['name']})
-
-    async def api_pair_cancel(self, request):
-        if not self._auth(request):
-            return web.json_response({'status': 'forbidden'}, status=403)
-        for p in self.pending_pair.values():
-            await self.reply(p['cid'], {'t': 'pair_denied', 'reason': 'cancelled'})
-        self.pending_pair, self.pairing = {}, None
-        return web.json_response({'status': 'success'})
-
-    async def api_devices(self, request):
-        if not self._auth(request):
-            return web.json_response({'status': 'forbidden'}, status=403)
-        out = [{'device_id': k, 'name': v['name'], 'created': v['created'], 'last_seen': v['last_seen']} for k, v in self.devices.data.items()]
-        return web.json_response({'status': 'success', 'devices': out})
-
-    async def api_revoke(self, request):
-        if not self._auth(request):
-            return web.json_response({'status': 'forbidden'}, status=403)
-        dev_id = str((await request.json()).get('device_id', ''))
-        if not self.devices.remove(dev_id):
-            return web.json_response({'status': 'failed', 'error': 'unknown_device'}, status=404)
-        for cid in [c for c, d in self.conns.items() if d == dev_id]:
-            self._drop_session(cid)
-        if self.outq is not None:
-            await asyncio.to_thread(self.outq.drop_device, dev_id)
-        await self.relay_send({'drop_device': dev_id, 'f': {}})
-        log.info('device revoked id=%s', dev_id)
-        return web.json_response({'status': 'success'})
-
     # ------------------------------------------------------------ relay connection loop
     async def relay_loop(self):
         url = self.cfg['relay_url'].rstrip('/') + '/ws/vm'
@@ -1132,12 +1030,6 @@ class Gateway:
         while True:
             await asyncio.sleep(5)
             now = time.time()
-            if self.pairing and now > self.pairing['expires']:
-                self.pairing = None
-            for sas, p in list(self.pending_pair.items()):
-                if now > p['expires']:
-                    del self.pending_pair[sas]
-                    await self.reply(p['cid'], {'t': 'pair_denied', 'reason': 'expired'})
             for cid, (_, _, exp) in list(self.pending_auth.items()):
                 if now > exp:
                     del self.pending_auth[cid]
@@ -1168,11 +1060,6 @@ class Gateway:
         self.session = aiohttp.ClientSession()
         app = web.Application(client_max_size=40 * 1024 * 1024)       # 只綁 127.0.0.1;/send 可帶最大 20MB 的檔案(base64 約 27MB)
         app.router.add_post('/send', self.api_send)
-        app.router.add_post('/pair/start', self.api_pair_start)
-        app.router.add_post('/pair/approve', self.api_pair_approve)
-        app.router.add_post('/pair/cancel', self.api_pair_cancel)
-        app.router.add_get('/devices', self.api_devices)
-        app.router.add_post('/devices/revoke', self.api_revoke)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, '127.0.0.1', LOCAL_PORT).start()      # 只綁本機
