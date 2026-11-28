@@ -241,6 +241,8 @@ templates:
 
     slack: |
       {content}
+    octo_app: |
+      {content}
 
 # ============================================
 # Variable Explanations
@@ -288,6 +290,8 @@ templates:
       {content}
     slack: |
       {content}
+    octo_app: |
+      {content}
 
   # 【Matrix Connection Confirmation】
   matrix_connected:
@@ -298,4 +302,6 @@ templates:
       🐙 **{agent_name}** heard your call 🐚
 
     slack: |
+      🐙 {agent_name} heard your call 🐚
+    octo_app: |
       🐙 {agent_name} heard your call 🐚

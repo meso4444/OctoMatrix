@@ -30,7 +30,11 @@ def generate_docker_compose(instance, user, script_dir, router_port=12210):
         "ROUTER_HOST=0.0.0.0",
         "TELEGRAM_GATEWAY_HOST=0.0.0.0",
         f"ROUTER_PORT={router_port}",
-        "TZ=${TZ:-Asia/Taipei}"
+        "TZ=${TZ:-Asia/Taipei}",
+        # Octo App runtime data (VM static key, device allowlist, chat history) must live somewhere that survives a rebuild:
+        # if the key were regenerated after a container rebuild, the VM public key the App pinned would no longer match and the App would refuse to connect.
+        # container_home is mounted as a volume, so keep it under the container user's home directory.
+        f"OCTO_APP_STATE_DIR=/home/{user}/octo_app_state"
     ]
     # On a macOS host, agent_credential_wizard.sh guides the user through `claude setup-token`
     # and saves the resulting long-lived token to this file (macOS stores Claude Code

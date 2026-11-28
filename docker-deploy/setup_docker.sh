@@ -89,6 +89,9 @@ ORIG_SLACK_APP_TOKEN="${SLACK_APP_TOKEN:-}"
 ORIG_SLACK_BOT_TOKEN="${SLACK_BOT_TOKEN:-}"
 ORIG_SLACK_WORKSPACE_ID="${SLACK_WORKSPACE_ID:-}"
 ORIG_SLACK_CHANNEL_ID="${SLACK_CHANNEL_ID:-}"
+ORIG_OCTO_APP_ENABLED="${OCTO_APP_ENABLED:-false}"
+ORIG_OCTO_APP_TOKEN="${OCTO_APP_TOKEN:-}"
+ORIG_OCTO_APP_ENROLL_TOKEN="${OCTO_APP_ENROLL_TOKEN:-}"
 
 # Current working variables
 MATRIX_USERNAME="$ORIG_MATRIX_USERNAME"
@@ -105,6 +108,9 @@ SLACK_APP_TOKEN="$ORIG_SLACK_APP_TOKEN"
 SLACK_BOT_TOKEN="$ORIG_SLACK_BOT_TOKEN"
 SLACK_WORKSPACE_ID="$ORIG_SLACK_WORKSPACE_ID"
 SLACK_CHANNEL_ID="$ORIG_SLACK_CHANNEL_ID"
+OCTO_APP_ENABLED="$ORIG_OCTO_APP_ENABLED"
+OCTO_APP_TOKEN="$ORIG_OCTO_APP_TOKEN"
+OCTO_APP_ENROLL_TOKEN="$ORIG_OCTO_APP_ENROLL_TOKEN"
 
 # --- Auto-fetch Chat ID function ---
 get_chat_id_from_api() {
@@ -157,6 +163,9 @@ SLACK_APP_TOKEN=$SLACK_APP_TOKEN
 SLACK_BOT_TOKEN=$SLACK_BOT_TOKEN
 SLACK_WORKSPACE_ID=$SLACK_WORKSPACE_ID
 SLACK_CHANNEL_ID=$SLACK_CHANNEL_ID
+OCTO_APP_ENABLED=$OCTO_APP_ENABLED
+OCTO_APP_TOKEN=$OCTO_APP_TOKEN
+OCTO_APP_ENROLL_TOKEN=$OCTO_APP_ENROLL_TOKEN
 ENVEOF
 }
 
@@ -179,12 +188,14 @@ while true; do
     [ "$TELEGRAM_ENABLED" = "true" ] && echo "  ✅ Telegram (Enabled)" || echo "  ⭕ Telegram (Disabled)"
     [ "$DISCORD_ENABLED" = "true" ] && echo "  ✅ Discord  (Enabled)" || echo "  ⭕ Discord  (Disabled)"
     [ "$SLACK_ENABLED" = "true" ] && echo "  ✅ Slack    (Enabled)" || echo "  ⭕ Slack    (Disabled)"
+    [ "$OCTO_APP_ENABLED" = "true" ] && echo "  ✅ Octo App (Enabled)" || echo "  ⭕ Octo App (Disabled)"
     echo "  🌍 Timezone (TZ): $TZ"
     echo "----------------------------------------"
     echo " [U] 👤 Configure Username (Current: $MATRIX_USERNAME)"
     echo " [1] 📱 Configure Telegram"
     echo " [2] 💻 Configure Discord"
     echo " [3] ⚡ Configure Slack"
+    echo " [A] 📲 Configure Octo App"
     echo " [4] 🌍 Configure Timezone (TZ)"
     echo " [5] 🤖 Configure Octo AI Agents & Advanced Parameters"
     echo " [6] 🔐 AI Agent CLI Credential Settings"
@@ -195,7 +206,7 @@ while true; do
     echo " [Q] ❌ Quit without saving (Quit)"
     echo "=========================================="
 
-    read -p "Select option [1-7, U, S, C, Q]: " choice
+    read -p "Select option [1-7, A, U, S, C, Q]: " choice
     
     case $choice in
         [Uu])
@@ -260,6 +271,37 @@ while true; do
                 SLACK_ENABLED="false"
             fi
             ;;
+        [Aa])
+            echo ""
+            echo "📲 Octo App Configuration"
+            echo "  Authorization code: generate it with \"Generate token\" on the Octo App settings page (starts with octo1.)."
+            echo "  Credential: issued by the relay administrator for that authorization code (64 hex characters)."
+            read -p "  Enable Octo App? (y/N) [current: $OCTO_APP_ENABLED]: " INPUT_ENABLE
+            if [[ "$INPUT_ENABLE" =~ ^[Yy]$ ]]; then
+                read -p "  1. App authorization code [current: $([ -n "$OCTO_APP_TOKEN" ] && echo set || echo not set)]: " INPUT_TOKEN
+                if [ -n "$INPUT_TOKEN" ]; then
+                    if [[ "$INPUT_TOKEN" =~ ^octo1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+                        OCTO_APP_TOKEN="$INPUT_TOKEN"
+                    else
+                        echo "  ⚠️  Invalid authorization code format (should start with octo1.), keeping the old value."
+                    fi
+                fi
+                read -p "  2. Credential [current: $([ -n "$OCTO_APP_ENROLL_TOKEN" ] && echo set || echo not set)]: " INPUT_ENROLL
+                if [ -n "$INPUT_ENROLL" ]; then
+                    if [[ "$INPUT_ENROLL" =~ ^[0-9a-f]{64}$ ]]; then
+                        OCTO_APP_ENROLL_TOKEN="$INPUT_ENROLL"
+                    else
+                        echo "  ⚠️  Invalid credential format (should be 64 lowercase hex characters), keeping the old value."
+                    fi
+                fi
+                if [ -z "$OCTO_APP_TOKEN" ] || [ -z "$OCTO_APP_ENROLL_TOKEN" ]; then
+                    echo "  ⚠️  Octo App only starts when both the authorization code and the credential are set; one is still missing."
+                fi
+                OCTO_APP_ENABLED="true"
+            else
+                OCTO_APP_ENABLED="false"
+            fi
+            ;;
         4)
             echo ""
             echo "🌍 Timezone Settings"
@@ -307,7 +349,7 @@ for agent in config.get('agents', []):
         [Ss])
             echo ""
             # Check if at least one platform is enabled
-            if [ "$TELEGRAM_ENABLED" != "true" ] && [ "$DISCORD_ENABLED" != "true" ] && [ "$SLACK_ENABLED" != "true" ]; then
+            if [ "$TELEGRAM_ENABLED" != "true" ] && [ "$DISCORD_ENABLED" != "true" ] && [ "$SLACK_ENABLED" != "true" ] && [ "$OCTO_APP_ENABLED" != "true" ]; then
                 echo "❌ Error: At least one communication channel must be enabled!"
                 read -p "Press Enter to continue..." dummy
                 continue
@@ -397,6 +439,7 @@ for agent in config.get('agents', []):
                         TELEGRAM_ENABLED="false"; TELEGRAM_BOT_TOKEN=""; TELEGRAM_CHAT_ID=""
                         DISCORD_ENABLED="false"; DISCORD_TOKEN=""; DISCORD_SERVER_ID=""; DISCORD_CHANNEL_ID=""
                         SLACK_ENABLED="false"; SLACK_APP_TOKEN=""; SLACK_BOT_TOKEN=""; SLACK_WORKSPACE_ID=""; SLACK_CHANNEL_ID=""
+                        OCTO_APP_ENABLED="false"; OCTO_APP_TOKEN=""; OCTO_APP_ENROLL_TOKEN=""
                         write_env_file
                         echo "✅ All communication credentials (.env) cleared."
                     fi

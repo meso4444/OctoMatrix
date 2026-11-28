@@ -120,6 +120,14 @@ SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN", "")
 SLACK_WORKSPACE_ID = os.environ.get("SLACK_WORKSPACE_ID", "")
 SLACK_CHANNEL_ID = os.environ.get("SLACK_CHANNEL_ID", "")
 
+# Octo App (our own phone app via a relay; the VM only connects outwards): like the other channels it is set up by the configuration wizard and stored in .env
+# OCTO_APP_TOKEN = the authorization code generated on the App's settings page; OCTO_APP_ENROLL_TOKEN = the VM credential the relay issued for that room
+OCTO_APP_TOKEN = os.environ.get("OCTO_APP_TOKEN", "")
+OCTO_APP_ENROLL_TOKEN = os.environ.get("OCTO_APP_ENROLL_TOKEN", "")
+OCTO_APP_CONFIG_PATH = os.environ.get('OCTO_APP_CONFIG', '/etc/octo-app/config.json')
+OCTO_APP_STATE_DIR = os.environ.get('OCTO_APP_STATE_DIR', os.path.join(BASE_DIR, 'octo_app_state'))
+OCTO_APP_GATEWAY_PORT = int(os.environ.get('OCTO_APP_GATEWAY_PORT', '11450'))
+
 # ==========================================
 # OctoMatrix Router Configuration (new)
 # ==========================================
@@ -169,6 +177,7 @@ PLATFORM_TOKENS_VALID = {
     "telegram": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
     "discord": bool(DISCORD_TOKEN and DISCORD_CHANNEL_ID),
     "slack": bool(SLACK_APP_TOKEN and SLACK_BOT_TOKEN),
+    "octo_app": bool(OCTO_APP_TOKEN and OCTO_APP_ENROLL_TOKEN),
 }
 
 # Channel control and preference settings (Channel Control)
@@ -179,7 +188,8 @@ DEFAULT_PRIMARY_CHANNEL = CHANNEL_CONTROL.get('default_primary_channel', 'telegr
 PLATFORMS_ENABLED = {
     "telegram": PLATFORM_TOKENS_VALID["telegram"] and str(os.environ.get('TELEGRAM_ENABLED', 'true')).lower() == 'true' and CHANNEL_CONTROL.get('telegram', {}).get('enabled', True),
     "discord": PLATFORM_TOKENS_VALID["discord"] and str(os.environ.get('DISCORD_ENABLED', 'true')).lower() == 'true' and CHANNEL_CONTROL.get('discord', {}).get('enabled', True),
-    "slack": PLATFORM_TOKENS_VALID["slack"] and str(os.environ.get('SLACK_ENABLED', 'true')).lower() == 'true' and CHANNEL_CONTROL.get('slack', {}).get('enabled', True)
+    "slack": PLATFORM_TOKENS_VALID["slack"] and str(os.environ.get('SLACK_ENABLED', 'true')).lower() == 'true' and CHANNEL_CONTROL.get('slack', {}).get('enabled', True),
+    "octo_app": PLATFORM_TOKENS_VALID["octo_app"] and str(os.environ.get('OCTO_APP_ENABLED', 'true')).lower() == 'true' and CHANNEL_CONTROL.get('octo_app', {}).get('enabled', True)
 }
 
 # --- Physical type correction: Read awake configuration from separate awake.yaml ---

@@ -28,7 +28,11 @@ Responsibilities:
 import os
 import sys
 import json
+import re
 import html
+import base64
+import mimetypes
+import threading
 import logging
 from logging.handlers import RotatingFileHandler
 import argparse
@@ -110,6 +114,7 @@ class PlatformEnum(str, Enum):
     TELEGRAM = 'telegram'
     DISCORD = 'discord'
     SLACK = 'slack'
+    OCTO_APP = 'octo_app'
     EMAIL = 'email'
 
 
@@ -205,6 +210,68 @@ class TemplateManager:
 # ============================================================================
 # Platform Senders
 # ============================================================================
+
+# Which agent's message this thread is currently handling: set by the router's handle(). System replies the router composes itself
+# (e.g. "assigned ...") carry no agent_name, so OctoAppSender uses this to put them into the same chat room.
+reply_ctx = threading.local()
+
+
+class OctoAppSender:
+    """Octo App channel: hands messages to the local octo_app_gateway (127.0.0.1), which forwards them through the relay."""
+
+    def __init__(self):
+        from config import OCTO_APP_GATEWAY_PORT, OCTO_APP_STATE_DIR
+        self.url = f"http://127.0.0.1:{OCTO_APP_GATEWAY_PORT}/send"
+        self.token_path = os.path.join(OCTO_APP_STATE_DIR, '.local_token')
+
+    @staticmethod
+    def _plain(message: str) -> str:
+        return html.unescape(re.sub(r'<[^>]+>', '', message or ''))
+
+    @staticmethod
+    def _keep(message: str, fmt: Optional[str]) -> str:
+        """The App renders formatting itself (router messages are a Telegram-HTML subset, agent messages are Markdown), so keep the original text."""
+        return message or ''
+
+    FILE_MAX = 20 * 1024 * 1024   # per-file limit (the gateway sends it to the App in chunks); larger files become a text note
+
+    def _post(self, text: str = '', agent: Optional[str] = None, file: Optional[dict] = None, fmt: Optional[str] = None) -> bool:
+        try:
+            with open(self.token_path, 'r') as f:
+                token = f.read().strip()
+            body = {'text': text, 'device_id': 'all', 'agent': agent or getattr(reply_ctx, 'agent', None), 'fmt': fmt or 'html'}
+            if file:
+                body['file'] = file
+            resp = requests.post(self.url, json=body, headers={'X-Local-Token': token}, timeout=60 if file else 10)
+            return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"[Notifier] Octo App send failed: {type(e).__name__}")
+            return False
+
+    def send(self, target_id: str, message: str, agent: Optional[str] = None, fmt: Optional[str] = None, **kwargs) -> bool:
+        text = self._keep(message, fmt)
+        chunks = [text[i:i+3800] for i in range(0, len(text), 3800)] or ['']
+        return all(self._post(c, agent, fmt=fmt) for c in chunks if c)
+
+    def send_file(self, target_id: str, file_path: str, file_type: str = 'document', caption: str = '', display_name: Optional[str] = None,
+                  agent: Optional[str] = None, fmt: Optional[str] = None, **kwargs) -> bool:
+        name = display_name or os.path.basename(file_path)
+        try:
+            size = os.path.getsize(file_path)
+            if size > self.FILE_MAX:
+                note = f"📎 {name} (the {size // (1024 * 1024)} MB file exceeds the App's {self.FILE_MAX // (1024 * 1024)} MB per-file limit)"
+                if caption:
+                    note += "\n" + self._plain(caption)
+                return self._post(note, agent, fmt='md')
+            with open(file_path, 'rb') as f:
+                raw = f.read()
+        except Exception as e:
+            logger.error(f"[Notifier] Octo App failed to read the file: {type(e).__name__}")
+            return False
+        mime = mimetypes.guess_type(name)[0] or ('video/webm' if file_path.lower().endswith('.webm') else 'application/octet-stream')
+        return self._post('', agent, file={'name': name, 'mime': mime, 'kind': file_type, 'caption': self._keep(caption, fmt),
+                                           'data': base64.b64encode(raw).decode()}, fmt=fmt)
+
 
 class TelegramSender:
     def __init__(self, bot_token: str):
@@ -415,13 +482,18 @@ class MatrixNotifier:
         if ds: senders['discord'] = DiscordSender(ds)
         sl = os.getenv('SLACK_BOT_TOKEN')
         if sl: senders['slack'] = SlackSender(sl)
+        try:
+            from config import PLATFORMS_ENABLED
+            if PLATFORMS_ENABLED.get('octo_app'): senders['octo_app'] = OctoAppSender()
+        except Exception as e:
+            logger.error(f"[Notifier] Failed to initialise the Octo App sender: {e}")
         return senders
 
     def _get_target_id(self, platform):
         from config import TELEGRAM_CHAT_ID, DISCORD_CHANNEL_ID, SLACK_CHANNEL_ID
         env_id = os.environ.get(f"{platform.upper()}_CHAT_ID") or os.environ.get(f"{platform.upper()}_CHANNEL_ID")
         if env_id: return env_id
-        return {'telegram': TELEGRAM_CHAT_ID, 'discord': DISCORD_CHANNEL_ID, 'slack': SLACK_CHANNEL_ID}.get(platform)
+        return {'telegram': TELEGRAM_CHAT_ID, 'discord': DISCORD_CHANNEL_ID, 'slack': SLACK_CHANNEL_ID, 'octo_app': 'all'}.get(platform)
 
     def notify(self, target_platform: str, template_id: str, context: Dict[str, Any], target_id: Optional[str] = None) -> bool:
         # Check if platform is enabled
@@ -442,7 +514,7 @@ class MatrixNotifier:
         # Pass all platform-specific parameters
         return sender.send(target_id, message, **context.get('_platform_kwargs', {}))
 
-    def notify_file(self, target_platform: str, file_path: str, file_type: str = 'document', caption: str = '', target_id: Optional[str] = None, display_name: Optional[str] = None) -> bool:
+    def notify_file(self, target_platform: str, file_path: str, file_type: str = 'document', caption: str = '', target_id: Optional[str] = None, display_name: Optional[str] = None, agent: Optional[str] = None, fmt: Optional[str] = None) -> bool:
         # Check if platform is enabled
         try:
             from config import PLATFORMS_ENABLED
@@ -457,7 +529,7 @@ class MatrixNotifier:
         if not target_id: target_id = self._get_target_id(target_platform)
         if not target_id: return False
         
-        return sender.send_file(target_id, file_path, file_type, caption, display_name=display_name)
+        return sender.send_file(target_id, file_path, file_type, caption, display_name=display_name, agent=agent, fmt=fmt)
 
 
 def get_router_url() -> str:

@@ -40,7 +40,7 @@ from config import (
     AGENTS, DEFAULT_ACTIVE_AGENT, TMUX_SESSION_NAME, CUSTOM_MENU,
     COLLABORATION_GROUPS, get_agent_info, AWAKE_YAML_PATH, MATRIX_USERNAME
 )
-from tools.notification.matrix_notifier import MatrixNotifier
+from tools.notification.matrix_notifier import MatrixNotifier, reply_ctx
 from awake_manager import AwakeManager
 
 # Logs are kept in logs/ under the project root (created automatically at service start); fall back to /tmp only if it cannot be created
@@ -180,6 +180,20 @@ class AtomicInjector:
                 logger.error(f"❌ [Injector] Physical injection failed: {e}")
                 return False
 
+def _octo_app_api(method, path, payload=None):
+    """Call the local octo_app_gateway management API (127.0.0.1 + X-Local-Token). Returns (ok, dict)."""
+    try:
+        import config
+        with open(os.path.join(config.OCTO_APP_STATE_DIR, '.local_token'), 'r') as f:
+            token = f.read().strip()
+        resp = requests.request(method, f"http://127.0.0.1:{config.OCTO_APP_GATEWAY_PORT}{path}", json=payload,
+                                headers={'X-Local-Token': token}, timeout=10)
+        d = resp.json()
+        return resp.status_code == 200 and d.get('status') == 'success', d
+    except Exception as e:
+        return False, {'error': type(e).__name__}
+
+
 class CommandHandler:
     def __init__(self, injector: AtomicInjector, notifier: MatrixNotifier, awake=None):
         self.injector = injector
@@ -192,6 +206,7 @@ class CommandHandler:
         content = msg.content.strip()
         timestamp = datetime.now().strftime('%H:%M:%S')
         target_agent = msg.metadata.get('target_agent', CURRENT_AGENT)
+        reply_ctx.agent = target_agent      # Octo App: replies the router composes itself go into the same chat room
 
         # 1. Handle waiting for input state (non-recursive)
         if msg.user_id in USER_STATES:
@@ -218,7 +233,7 @@ class CommandHandler:
         # Record the channel the user is on (.last_source): any input from the user themself on a channel (plain message, command, voice, file, button) counts,
         # so the Agent's later replies and background notifications follow the user. It must come before the command branches, otherwise commands like /feed and /play
         # return early without updating it. System sources (awake, reaper, system_flush) are not in the list and never write it.
-        if msg.source in ['telegram', 'discord', 'slack']:
+        if msg.source in ['telegram', 'discord', 'slack', 'octo_app']:
             source_file = os.path.join(script_dir, '.last_source')
             try:
                 source_data = {'platform': msg.source, 'user_id': msg.user_id, 'username': msg.username, 'timestamp': datetime.now().isoformat()}
@@ -426,6 +441,8 @@ Here is the current status of {target}, please analyze...
                 else:
                     self.notifier.notify(msg.source, 'custom', {'content': f'❌ Cannot find Agent in config: {target_name}'})
             return True
+        elif any(is_cmd(cmd_content, c) for c in ('/app_devices', '/app_revoke')):
+            return self._handle_octo_app_cmd(msg, cmd_content)
         elif is_cmd(cmd_content, '/capture'):
             parts = content.split()
             if len(parts) > 1:
@@ -444,7 +461,7 @@ Here is the current status of {target}, please analyze...
         voice_acked = False
         # During GHOST reset/repair (.rotation_flag/.fix_flag) still transcribe, but skip the early acknowledgement; the result is held by the pending route below, which replies with the waiting message (same as regular files)
         voice_ghost_busy = any(os.path.exists(os.path.join(AGENT_HOME_BASE, target_agent, 'octo_cyberbrain', f)) for f in ('.rotation_flag', '.fix_flag'))
-        if msg.source == 'telegram' and msg.metadata.get('file_type') == 'voice':
+        if msg.source in ('telegram', 'octo_app') and msg.metadata.get('file_type') == 'voice':
             voice_local_path = msg.metadata.get('local_path')
             speech_skill_path = os.path.join(AGENT_HOME_BASE, target_agent, 'skillbox', 'octo-speech-recognizer', 'octo_speech_recognizer.py')
             if voice_local_path and os.path.exists(speech_skill_path):
@@ -476,10 +493,10 @@ Here is the current status of {target}, please analyze...
 
         # 🛡️ Inject standard SOP (Matrix message processing flow)
         # ==========================================
-        if msg.source in ['telegram', 'discord', 'slack', 'awake'] and 'Execute the following [SOP]:' not in content:
+        if msg.source in ['telegram', 'discord', 'slack', 'octo_app', 'awake'] and 'Execute the following [SOP]:' not in content:
             import config
             from config import USER_MESSAGE_SOP
-            is_direct_chat = msg.source in ['telegram', 'discord', 'slack']  # Awake schedules are excluded from Harness Cooldown
+            is_direct_chat = msg.source in ['telegram', 'discord', 'slack', 'octo_app']  # Awake schedules are excluded from Harness Cooldown
             if is_direct_chat and config.HARNESS_COOLDOWN_SEC > 0 and not check_cooldown(target_agent, 'harness_cooldown_user', config.HARNESS_COOLDOWN_SEC):
                 final_message = f"\nMessage from {MATRIX_USERNAME}:\n{content}"
             else:
@@ -523,6 +540,31 @@ Message from {MATRIX_USERNAME}:
             self._send_connected_ack(msg, target_agent, timestamp)
 
         return success
+
+    def _handle_octo_app_cmd(self, msg, cmd_content):
+        """Octo App device management (list, revoke). The App itself cannot issue it. Registration goes through the setup wizard (authorization code and credential written to .env), not through chat pairing."""
+        def say(text): self.notifier.notify(msg.source, 'custom', {'content': text})
+        if msg.source == 'octo_app':
+            say('⛔ This command cannot be issued from the App')
+            return True
+        parts = cmd_content.split()
+        cmd, arg = parts[0], (parts[1] if len(parts) > 1 else '')
+        if cmd == '/app_devices':
+            ok, d = _octo_app_api('GET', '/devices')
+            if not ok:
+                say('❌ Could not get the device list')
+            elif not d.get('devices'):
+                say('No App device has connected yet')
+            else:
+                lines = [f"{html.escape(x['name'])} <code>{x['device_id']}</code> last online: " + (datetime.fromtimestamp(x['last_seen']).strftime('%m-%d %H:%M') if x['last_seen'] else 'never') for x in d['devices']]
+                say('📱 App devices:\n' + '\n'.join(lines))
+        elif cmd == '/app_revoke':
+            if not arg:
+                say('Usage: /app_revoke <device-id> (see /app_devices)')
+            else:
+                ok, d = _octo_app_api('POST', '/devices/revoke', {'device_id': arg})
+                say('✅ Device revoked' if ok else f"❌ Revoke failed: {d.get('error', 'no response from the gateway')}")
+        return True
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
@@ -804,7 +846,7 @@ handler = CommandHandler(injector, notifier, awake)
 # If an agent sends no text /notify within REPLY_WATCH_SECONDS of an injection, inject one reminder and log it (no hard block, no retry).
 # One Timer per agent; any injection to the agent supersedes the previous round, and only sources that require a text reply (REPLY_WATCH_SOURCES) start a new timer.
 REPLY_WATCH_SECONDS = 120
-REPLY_WATCH_SOURCES = ('telegram', 'discord', 'slack', 'awake', 'reaper_idle', 'system_flush')
+REPLY_WATCH_SOURCES = ('telegram', 'discord', 'slack', 'octo_app', 'awake', 'reaper_idle', 'system_flush')
 _reply_watch = {}
 _reply_watch_last = None
 _reply_watch_lock = threading.Lock()
@@ -867,7 +909,13 @@ def awake_list(): return jsonify(awake.list_jobs())
 @app.route('/notify', methods=['POST'])
 def notify_proxy():
     data = request.get_json()
-    success = notifier.notify(data.get('platform', 'telegram'), data.get('template_id', 'custom'), data.get('context', {}), data.get('target_id'))
+    reply_ctx.agent = None
+    ctx = data.get('context', {})
+    if data.get('platform') == 'octo_app' and data.get('agent_name'):
+        ctx.setdefault('_platform_kwargs', {})['agent'] = data['agent_name']      # the App uses this to put it into the right chat room
+    if data.get('platform') == 'octo_app':
+        ctx.setdefault('_platform_kwargs', {})['fmt'] = 'md'                      # messages an agent sends through matrix_notifier are Markdown; router-composed ones default to a Telegram HTML subset
+    success = notifier.notify(data.get('platform') or _default_platform(), data.get('template_id', 'custom'), ctx, data.get('target_id'))
     # 2026-07-31: return 502 on internal send failure instead of always 200. The body's status
     # field already flagged success/failure, and the caller (matrix_notifier.py) already checks
     # both status_code and body status, so this just makes the HTTP semantics match reality too --
@@ -878,7 +926,8 @@ def notify_proxy():
 
 @app.route('/notify_file', methods=['POST'])
 def notify_file_proxy():
-    p = request.form.get('platform', 'telegram'); ft = request.form.get('file_type', 'document'); c = request.form.get('caption', ''); tid = request.form.get('target_id')
+    reply_ctx.agent = None
+    p = request.form.get('platform') or _default_platform(); ft = request.form.get('file_type', 'document'); c = request.form.get('caption', ''); tid = request.form.get('target_id')
     if 'file' not in request.files: return jsonify({"status": "failed", "error": "No file"}), 400
     file = request.files['file']
     # Personal-use service, router is already bound to 127.0.0.1 — only filter
@@ -892,7 +941,7 @@ def notify_file_proxy():
     temp = os.path.join('/tmp', f"{uuid.uuid4().hex}_{safe_name}")
     file.save(temp)
     try:
-        success = notifier.notify_file(p, temp, ft, c, tid, display_name=safe_name); os.remove(temp)
+        success = notifier.notify_file(p, temp, ft, c, tid, display_name=safe_name, agent=request.form.get('agent_name'), fmt='md' if p == 'octo_app' else None); os.remove(temp)
         # A sticker does not count as a reply; documents, photos, videos and audio (usually with a caption) do
         if success and ft != 'sticker':
             _reply_watch_text_sent(request.form.get('agent_name'))
@@ -977,13 +1026,22 @@ def inter_agent_message():
 @app.route('/inject', methods=['POST'])
 def inject():
     data = request.get_json()
-    msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=data.get('metadata', {}))
+    meta = data.get('metadata') or {}
+    if meta.get('target_agent') is not None:           # the injection target must be a registered agent (case is normalised)
+        canonical = next((a['name'] for a in AGENTS if a['name'].lower() == str(meta['target_agent']).lower()), None)
+        if canonical is None:
+            return jsonify({"status": "failed", "error": "unknown target_agent"}), 400
+        meta['target_agent'] = canonical
+    msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=meta)
 
     # 📸 Multimedia path logging
     if 'local_path' in msg.metadata:
         logger.info(f"📸 [Router] Received multimedia message: {msg.metadata['local_path']} (Source: {msg.source})")
 
-    success = handler.handle(msg)
+    try:
+        success = handler.handle(msg)
+    finally:
+        reply_ctx.agent = None          # Flask threads are reused: do not leave it for the next request
     return jsonify({"status": "success" if success else "failed"}), 200
 
 @app.route('/api/internal/avatar/update', methods=['POST'])
@@ -1084,6 +1142,21 @@ def update_avatar():
     except Exception as e:
         logger.error(f"❌ [Router] Exception occurred during Avatar update: {e}")
         return jsonify({"status": "failed", "error": str(e)}), 500
+
+def _platform_enabled(platform):
+    import config
+    return bool(config.PLATFORMS_ENABLED.get(platform))
+
+
+def _default_platform():
+    """The channel to use when none is given: the configured default_primary_channel if enabled, otherwise an enabled one (Telegram first, then Octo App); Telegram if none."""
+    import config
+    primary = getattr(config, 'DEFAULT_PRIMARY_CHANNEL', 'telegram')
+    for p in (primary, 'telegram', 'octo_app'):
+        if _platform_enabled(p):
+            return p
+    return 'telegram'
+
 
 def _normalize_last_source():
     """At startup, check .last_source: if the recorded channel is no longer enabled (e.g. the subscription was switched from dual channel back to a single one, which only edits the config and restarts the router),

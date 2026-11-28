@@ -190,7 +190,7 @@ install_python_packages() {
     PACKAGES="flask requests pyyaml apscheduler pillow"
 
     # MC multi-channel dependencies (new)
-    MC_PACKAGES="discord.py slack-sdk websockets aiohttp"
+    MC_PACKAGES="discord.py slack-sdk websockets aiohttp cryptography"
 
     # Merge all packages
     ALL_PACKAGES="$PACKAGES $MC_PACKAGES"

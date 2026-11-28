@@ -169,6 +169,13 @@ try:
     else:
         print("   ⚪️ Slack disabled, skipping startup")
 
+    # 4. Octo App (needs OCTO_APP_TOKEN and OCTO_APP_ENROLL_TOKEN, and OCTO_APP_ENABLED not turned off)
+    if PLATFORMS_ENABLED.get('octo_app', False):
+        print("   📲 Starting Octo App Gateway (via relay, the VM only connects outwards)…")
+        subprocess.run(['tmux', 'new-window', '-t', session_name, '-n', 'octo_app', '-c', script_dir], check=True)
+        subprocess.run(['tmux', 'send-keys', '-t', f'{session_name}:octo_app', f'{python_exe} {script_dir}/octo_app_gateway.py', 'Enter'], check=True)
+        time.sleep(2)
+
 except Exception as e:
     print(f"   ❌ Exception occurred while starting gateways: {e}")
 EOF

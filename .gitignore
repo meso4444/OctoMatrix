@@ -39,3 +39,6 @@ skills/.global_skills_cache/
 
 # Service log directory
 /logs/
+
+# Octo App runtime data (chat history, device allowlist, local token)
+/octo_app_state/
