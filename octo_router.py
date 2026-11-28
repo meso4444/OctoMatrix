@@ -40,7 +40,7 @@ from config import (
     AGENTS, DEFAULT_ACTIVE_AGENT, TMUX_SESSION_NAME, CUSTOM_MENU,
     COLLABORATION_GROUPS, get_agent_info, AWAKE_YAML_PATH, MATRIX_USERNAME
 )
-from tools.notification.matrix_notifier import MatrixNotifier
+from tools.notification.matrix_notifier import MatrixNotifier, reply_ctx
 from awake_manager import AwakeManager
 
 # log 集中放在專案根目錄的 logs/(服務啟動時自動建立)；建立失敗才退回 /tmp
@@ -179,6 +179,20 @@ class AtomicInjector:
                 logger.error(f"❌ [Injector] 物理注入失敗: {e}")
                 return False
 
+def _octo_app_api(method, path, payload=None):
+    """呼叫本機 octo_app_gateway 管理 API(127.0.0.1 + X-Local-Token)。回傳 (ok, dict)。"""
+    try:
+        import config
+        with open(os.path.join(config.OCTO_APP_STATE_DIR, '.local_token'), 'r') as f:
+            token = f.read().strip()
+        resp = requests.request(method, f"http://127.0.0.1:{config.OCTO_APP_GATEWAY_PORT}{path}", json=payload,
+                                headers={'X-Local-Token': token}, timeout=10)
+        d = resp.json()
+        return resp.status_code == 200 and d.get('status') == 'success', d
+    except Exception as e:
+        return False, {'error': type(e).__name__}
+
+
 class CommandHandler:
     def __init__(self, injector: AtomicInjector, notifier: MatrixNotifier, awake=None):
         self.injector = injector
@@ -191,6 +205,7 @@ class CommandHandler:
         content = msg.content.strip()
         timestamp = datetime.now().strftime('%H:%M:%S')
         target_agent = msg.metadata.get('target_agent', CURRENT_AGENT)
+        reply_ctx.agent = target_agent      # Octo App：router 自己組的回覆放進同一個聊天室
 
         # 1. 處理等待輸入狀態 (非遞迴)
         if msg.user_id in USER_STATES:
@@ -217,7 +232,7 @@ class CommandHandler:
         # 記錄用戶最後所在的通道(.last_source):用戶本人從通道傳來的任何輸入(一般訊息、指令、語音、檔案、按鈕)都算,
         # 這樣之後 Agent 的回覆與背景通知才會跟著用戶走;必須放在指令分支之前,否則 /feed、/play 這類指令會 return 而沒更新。
         # 系統來源(awake、reaper、system_flush)不在名單內,不會寫入。
-        if msg.source in ['telegram', 'discord', 'slack']:
+        if msg.source in ['telegram', 'discord', 'slack', 'octo_app']:
             source_file = os.path.join(script_dir, '.last_source')
             try:
                 source_data = {'platform': msg.source, 'user_id': msg.user_id, 'username': msg.username, 'timestamp': datetime.now().isoformat()}
@@ -422,6 +437,8 @@ class CommandHandler:
                 else:
                     self.notifier.notify(msg.source, 'custom', {'content': f'❌ 找不到配置檔中的 Agent: {target_name}'})
             return True
+        elif any(is_cmd(cmd_content, c) for c in ('/app_devices', '/app_revoke')):
+            return self._handle_octo_app_cmd(msg, cmd_content)
         elif is_cmd(cmd_content, '/capture'):
             parts = content.split()
             if len(parts) > 1:
@@ -438,7 +455,7 @@ class CommandHandler:
         voice_acked = False
         # GHOST 重置/修復中(.rotation_flag/.fix_flag)照常辨識,但不先回「聽見呼喚」,辨識結果隨下方 pending 路線暫存並回等待回音(與一般檔案相同)
         voice_ghost_busy = any(os.path.exists(os.path.join(AGENT_HOME_BASE, target_agent, 'octo_cyberbrain', f)) for f in ('.rotation_flag', '.fix_flag'))
-        if msg.source == 'telegram' and msg.metadata.get('file_type') == 'voice':
+        if msg.source in ('telegram', 'octo_app') and msg.metadata.get('file_type') == 'voice':
             voice_local_path = msg.metadata.get('local_path')
             speech_skill_path = os.path.join(AGENT_HOME_BASE, target_agent, 'skillbox', 'octo-speech-recognizer', 'octo_speech_recognizer.py')
             if voice_local_path and os.path.exists(speech_skill_path):
@@ -470,9 +487,9 @@ class CommandHandler:
         # ==========================================
         # 🛡️ 注入標準化 SOP (Matrix 訊息處理流程)
         # ==========================================
-        if msg.source in ['telegram', 'discord', 'slack', 'awake'] and '執行以下 [SOP]:' not in content:
+        if msg.source in ['telegram', 'discord', 'slack', 'octo_app', 'awake'] and '執行以下 [SOP]:' not in content:
             import config
-            is_direct_chat = msg.source in ['telegram', 'discord', 'slack']  # Awake 排程排除在 Harness Cooldown 範圍外
+            is_direct_chat = msg.source in ['telegram', 'discord', 'slack', 'octo_app']  # Awake 排程排除在 Harness Cooldown 範圍外
             if is_direct_chat and config.HARNESS_COOLDOWN_SEC > 0 and not check_cooldown(target_agent, 'harness_cooldown_user', config.HARNESS_COOLDOWN_SEC):
                 final_message = f"\n來自 {MATRIX_USERNAME} 的訊息:\n{content}"
             else:
@@ -516,6 +533,31 @@ class CommandHandler:
             self._send_connected_ack(msg, target_agent, timestamp)
 
         return success
+
+    def _handle_octo_app_cmd(self, msg, cmd_content):
+        """Octo App 裝置管理(列出、撤銷)。App 不能自己下這個指令。註冊走設定精靈(授權碼與憑證碼寫進 .env),不在聊天裡配對。"""
+        def say(text): self.notifier.notify(msg.source, 'custom', {'content': text})
+        if msg.source == 'octo_app':
+            say('⛔ 此指令不能從 App 下達')
+            return True
+        parts = cmd_content.split()
+        cmd, arg = parts[0], (parts[1] if len(parts) > 1 else '')
+        if cmd == '/app_devices':
+            ok, d = _octo_app_api('GET', '/devices')
+            if not ok:
+                say('❌ 無法取得裝置列表')
+            elif not d.get('devices'):
+                say('目前沒有已連線過的 App 裝置')
+            else:
+                lines = [f"{html.escape(x['name'])} <code>{x['device_id']}</code> 最後上線: " + (datetime.fromtimestamp(x['last_seen']).strftime('%m-%d %H:%M') if x['last_seen'] else '從未') for x in d['devices']]
+                say('📱 App 裝置:\n' + '\n'.join(lines))
+        elif cmd == '/app_revoke':
+            if not arg:
+                say('用法: /app_revoke 裝置ID (用 /app_devices 查看)')
+            else:
+                ok, d = _octo_app_api('POST', '/devices/revoke', {'device_id': arg})
+                say('✅ 已撤銷該裝置' if ok else f"❌ 撤銷失敗: {d.get('error', 'gateway 無回應')}")
+        return True
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
@@ -795,7 +837,7 @@ handler = CommandHandler(injector, notifier, awake)
 # 注入後 REPLY_WATCH_SECONDS 秒內若該 agent 沒有任何文字 /notify，就對它注入一次提醒並記 log（不硬擋、不重試）。
 # 每個 agent 一個 Timer；任何來源對該 agent 的注入都會取代上一輪計時，只有要求文字回覆的來源(REPLY_WATCH_SOURCES)才起算新計時。
 REPLY_WATCH_SECONDS = 120
-REPLY_WATCH_SOURCES = ('telegram', 'discord', 'slack', 'awake', 'reaper_idle', 'system_flush')
+REPLY_WATCH_SOURCES = ('telegram', 'discord', 'slack', 'octo_app', 'awake', 'reaper_idle', 'system_flush')
 _reply_watch = {}
 _reply_watch_last = None
 _reply_watch_lock = threading.Lock()
@@ -858,7 +900,13 @@ def awake_list(): return jsonify(awake.list_jobs())
 @app.route('/notify', methods=['POST'])
 def notify_proxy():
     data = request.get_json()
-    success = notifier.notify(data.get('platform', 'telegram'), data.get('template_id', 'custom'), data.get('context', {}), data.get('target_id'))
+    reply_ctx.agent = None
+    ctx = data.get('context', {})
+    if data.get('platform') == 'octo_app' and data.get('agent_name'):
+        ctx.setdefault('_platform_kwargs', {})['agent'] = data['agent_name']      # App 依此放進對應聊天室
+    if data.get('platform') == 'octo_app':
+        ctx.setdefault('_platform_kwargs', {})['fmt'] = 'md'                      # agent 經 matrix_notifier 發的是 Markdown;router 自組訊息預設為 Telegram HTML 子集
+    success = notifier.notify(data.get('platform') or _default_platform(), data.get('template_id', 'custom'), ctx, data.get('target_id'))
     # 2026-07-31：內部發送失敗時回傳 502，而非一律 200。body 的 status 欄位本來就已標記成敗，
     # 呼叫端 (matrix_notifier.py) 也已改為同時檢查 status_code 與 body status，這裡讓 HTTP
     # 語意本身也如實反映內部結果，屬防禦性補強，不影響既有呼叫端判斷邏輯。
@@ -868,7 +916,8 @@ def notify_proxy():
 
 @app.route('/notify_file', methods=['POST'])
 def notify_file_proxy():
-    p = request.form.get('platform', 'telegram'); ft = request.form.get('file_type', 'document'); c = request.form.get('caption', ''); tid = request.form.get('target_id')
+    reply_ctx.agent = None
+    p = request.form.get('platform') or _default_platform(); ft = request.form.get('file_type', 'document'); c = request.form.get('caption', ''); tid = request.form.get('target_id')
     if 'file' not in request.files: return jsonify({"status": "failed", "error": "No file"}), 400
     file = request.files['file']
     # 個人使用服務、router 已鎖 127.0.0.1，僅過濾路徑穿越相關的危險字元(/ \ 控制字元)，
@@ -880,7 +929,7 @@ def notify_file_proxy():
     temp = os.path.join('/tmp', f"{uuid.uuid4().hex}_{safe_name}")
     file.save(temp)
     try:
-        success = notifier.notify_file(p, temp, ft, c, tid, display_name=safe_name); os.remove(temp)
+        success = notifier.notify_file(p, temp, ft, c, tid, display_name=safe_name, agent=request.form.get('agent_name'), fmt='md' if p == 'octo_app' else None); os.remove(temp)
         # 貼圖不算已回覆;文件、照片、影片、音訊(通常帶說明文字)算已回覆
         if success and ft != 'sticker':
             _reply_watch_text_sent(request.form.get('agent_name'))
@@ -965,13 +1014,22 @@ def inter_agent_message():
 @app.route('/inject', methods=['POST'])
 def inject():
     data = request.get_json()
-    msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=data.get('metadata', {}))
+    meta = data.get('metadata') or {}
+    if meta.get('target_agent') is not None:           # 驗證注入目標必須是已註冊的奧可托(並正規化大小寫)
+        canonical = next((a['name'] for a in AGENTS if a['name'].lower() == str(meta['target_agent']).lower()), None)
+        if canonical is None:
+            return jsonify({"status": "failed", "error": "unknown target_agent"}), 400
+        meta['target_agent'] = canonical
+    msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=meta)
     
     # 📸 多媒體路徑日誌
     if 'local_path' in msg.metadata:
         logger.info(f"📸 [Router] 接收到多媒體訊息: {msg.metadata['local_path']} (Source: {msg.source})")
         
-    success = handler.handle(msg)
+    try:
+        success = handler.handle(msg)
+    finally:
+        reply_ctx.agent = None          # Flask 執行緒會被重複使用，避免殘留到下一個請求
     return jsonify({"status": "success" if success else "failed"}), 200
 
 @app.route('/api/internal/avatar/update', methods=['POST'])
@@ -1072,6 +1130,21 @@ def update_avatar():
     except Exception as e:
         logger.error(f"❌ [Router] 更新 Avatar 過程中發生異常: {e}")
         return jsonify({"status": "failed", "error": str(e)}), 500
+
+def _platform_enabled(platform):
+    import config
+    return bool(config.PLATFORMS_ENABLED.get(platform))
+
+
+def _default_platform():
+    """沒有指定平台時的預設通道：config 的 default_primary_channel 有啟用就用它，否則退回有啟用的通道(Telegram 優先，其次 Octo App)，都沒有就 Telegram。"""
+    import config
+    primary = getattr(config, 'DEFAULT_PRIMARY_CHANNEL', 'telegram')
+    for p in (primary, 'telegram', 'octo_app'):
+        if _platform_enabled(p):
+            return p
+    return 'telegram'
+
 
 def _normalize_last_source():
     """啟動時檢查 .last_source:記錄的通道已不是啟用狀態(例如官網把訂閱從雙通道切回單通道,只改設定檔再重啟 router),

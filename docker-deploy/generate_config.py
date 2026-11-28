@@ -30,7 +30,10 @@ def generate_docker_compose(instance, user, script_dir, router_port=12210):
         "ROUTER_HOST=0.0.0.0",
         "TELEGRAM_GATEWAY_HOST=0.0.0.0",
         f"ROUTER_PORT={router_port}",
-        "TZ=${TZ:-Asia/Taipei}"
+        "TZ=${TZ:-Asia/Taipei}",
+        # Octo App 的執行期資料(VM 靜態金鑰、裝置白名單、聊天歷史)必須放在會保留的位置:
+        # 容器重建後金鑰若重生,App 釘住的 VM 公鑰會對不上而拒絕連線。container_home 以 volume 掛載,所以放在容器使用者家目錄下。
+        f"OCTO_APP_STATE_DIR=/home/{user}/octo_app_state"
     ]
     # macOS host 上 agent_credential_wizard.sh 會透過 claude setup-token 把長效 token
     # 存成這個檔案（macOS的Claude Code憑證存在Keychain，跟容器需要的檔案式認證不相容），

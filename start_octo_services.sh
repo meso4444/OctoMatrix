@@ -167,6 +167,13 @@ try:
     else:
         print("   ⚪️ Slack 已禁用，跳過啟動")
 
+    # 4. Octo App (需要 OCTO_APP_TOKEN 與 OCTO_APP_ENROLL_TOKEN,且 OCTO_APP_ENABLED 未關閉)
+    if PLATFORMS_ENABLED.get('octo_app', False):
+        print("   📲 啟動 Octo App Gateway (經中繼，VM 只往外連)…")
+        subprocess.run(['tmux', 'new-window', '-t', session_name, '-n', 'octo_app', '-c', script_dir], check=True)
+        subprocess.run(['tmux', 'send-keys', '-t', f'{session_name}:octo_app', f'{python_exe} {script_dir}/octo_app_gateway.py', 'Enter'], check=True)
+        time.sleep(2)
+
 except Exception as e:
     print(f"   ❌ 啟動網關時發生異常: {e}")
 EOF

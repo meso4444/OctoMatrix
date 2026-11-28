@@ -40,3 +40,6 @@ skills/.global_skills_cache/
 
 # 服務 log 目錄
 /logs/
+
+# Octo App 執行期資料(聊天歷史、裝置白名單、本機權杖)
+/octo_app_state/

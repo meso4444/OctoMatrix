@@ -241,6 +241,8 @@ templates:
 
     slack: |
       {content}
+    octo_app: |
+      {content}
 
 # ============================================
 # 變數說明
@@ -288,6 +290,8 @@ templates:
       {content}
     slack: |
       {content}
+    octo_app: |
+      {content}
 
   # 【矩陣連線確認】
   matrix_connected:
@@ -298,4 +302,6 @@ templates:
       🐙 **{agent_name}** 聽見了你的呼喚 🐚
 
     slack: |
+      🐙 {agent_name} 聽見了你的呼喚 🐚
+    octo_app: |
       🐙 {agent_name} 聽見了你的呼喚 🐚

@@ -52,7 +52,7 @@ RUN mkdir -p /app/octomatrix/docker-deploy/scripts
 WORKDIR /app/octomatrix
 
 # 安裝 Python 依賴
-RUN pip install --no-cache-dir flask requests pyyaml apscheduler pillow discord.py slack-sdk websockets aiohttp
+RUN pip install --no-cache-dir flask requests pyyaml apscheduler pillow discord.py slack-sdk websockets aiohttp cryptography
 
 # 4. 複製核心原始碼與設定檔 (複製所需的最少檔案)
 COPY config.py /app/octomatrix/

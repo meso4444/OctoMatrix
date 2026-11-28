@@ -80,6 +80,10 @@ ORIG_SLACK_BOT_TOKEN="${SLACK_BOT_TOKEN:-}"
 ORIG_SLACK_WORKSPACE_ID="${SLACK_WORKSPACE_ID:-}"
 ORIG_SLACK_CHANNEL_ID="${SLACK_CHANNEL_ID:-}"
 
+ORIG_OCTO_APP_ENABLED="${OCTO_APP_ENABLED:-false}"
+ORIG_OCTO_APP_TOKEN="${OCTO_APP_TOKEN:-}"
+ORIG_OCTO_APP_ENROLL_TOKEN="${OCTO_APP_ENROLL_TOKEN:-}"
+
 ORIG_TELEGRAM_GATEWAY_PORT="$CUR_TELEGRAM_GATEWAY_PORT"
 ORIG_ROUTER_PORT="$CUR_ROUTER_PORT"
 
@@ -99,6 +103,10 @@ SLACK_APP_TOKEN="$ORIG_SLACK_APP_TOKEN"
 SLACK_BOT_TOKEN="$ORIG_SLACK_BOT_TOKEN"
 SLACK_WORKSPACE_ID="$ORIG_SLACK_WORKSPACE_ID"
 SLACK_CHANNEL_ID="$ORIG_SLACK_CHANNEL_ID"
+
+OCTO_APP_ENABLED="$ORIG_OCTO_APP_ENABLED"
+OCTO_APP_TOKEN="$ORIG_OCTO_APP_TOKEN"
+OCTO_APP_ENROLL_TOKEN="$ORIG_OCTO_APP_ENROLL_TOKEN"
 
 TELEGRAM_GATEWAY_PORT="$ORIG_TELEGRAM_GATEWAY_PORT"
 ROUTER_PORT="$ORIG_ROUTER_PORT"
@@ -163,6 +171,13 @@ SLACK_WORKSPACE_ID=$(_quote_env_value "$SLACK_WORKSPACE_ID")
 SLACK_CHANNEL_ID=$(_quote_env_value "$SLACK_CHANNEL_ID")
 
 # =========================================
+# Octo App 配置 (可選)
+# =========================================
+OCTO_APP_ENABLED=$(_quote_env_value "$OCTO_APP_ENABLED")
+OCTO_APP_TOKEN=$(_quote_env_value "$OCTO_APP_TOKEN")
+OCTO_APP_ENROLL_TOKEN=$(_quote_env_value "$OCTO_APP_ENROLL_TOKEN")
+
+# =========================================
 # MC Router 配置
 # =========================================
 ROUTER_HOST=127.0.0.1
@@ -221,11 +236,13 @@ while true; do
     [ "$TELEGRAM_ENABLED" = "true" ] && echo "  ✅ Telegram (啟用)" || echo "  ⭕ Telegram (停用)"
     [ "$DISCORD_ENABLED" = "true" ] && echo "  ✅ Discord  (啟用)" || echo "  ⭕ Discord  (停用)"
     [ "$SLACK_ENABLED" = "true" ] && echo "  ✅ Slack    (啟用)" || echo "  ⭕ Slack    (停用)"
+    [ "$OCTO_APP_ENABLED" = "true" ] && echo "  ✅ Octo App (啟用)" || echo "  ⭕ Octo App (停用)"
     echo "----------------------------------------"
     echo " [1] 👤 設定使用者暱稱 (Username)"
     echo " [2] 📱 設定 Telegram 與 Ngrok 隧道"
     echo " [3] 💻 設定 Discord"
     echo " [4] ⚡ 設定 Slack"
+    echo " [A] 📲 設定 Octo App"
     echo " [5] 🌍 設定網路與連接埠 (Ports)"
     echo " [6] 🤖 設定 Octo AI Agents 與進階參數"
     echo " [7] 🔐 AI Agent CLI 認證設定"
@@ -237,7 +254,7 @@ while true; do
     echo " [Q] ❌ 放棄變更退出 (Quit)"
     echo "=========================================="
 
-    read -p "請選擇操作 [1-8, S, C, Q]: " choice
+    read -p "請選擇操作 [1-9, A, S, C, Q]: " choice
 
     case $choice in
         1)
@@ -299,6 +316,37 @@ while true; do
                 SLACK_CHANNEL_ID="${INPUT_CHANNEL:-$SLACK_CHANNEL_ID}"
             else
                 SLACK_ENABLED="false"
+            fi
+            ;;
+        [Aa])
+            echo ""
+            echo "📲 Octo App 設定"
+            echo "  授權碼:在 Octo App 的設定頁按「產生 token」取得 (octo1. 開頭)。"
+            echo "  憑證碼:由中繼管理者依該授權碼簽發 (64 位十六進位)。"
+            read -p "  啟用 Octo App? (y/N) [目前: $OCTO_APP_ENABLED]: " INPUT_ENABLE
+            if [[ "$INPUT_ENABLE" =~ ^[Yy]$ ]]; then
+                read -p "  1. App 授權碼 [目前: $([ -n "$OCTO_APP_TOKEN" ] && echo 已設定 || echo 未設定)]: " INPUT_TOKEN
+                if [ -n "$INPUT_TOKEN" ]; then
+                    if [[ "$INPUT_TOKEN" =~ ^octo1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+                        OCTO_APP_TOKEN="$INPUT_TOKEN"
+                    else
+                        echo "  ⚠️  授權碼格式不符 (應為 octo1.… 開頭),保留原值。"
+                    fi
+                fi
+                read -p "  2. 憑證碼 [目前: $([ -n "$OCTO_APP_ENROLL_TOKEN" ] && echo 已設定 || echo 未設定)]: " INPUT_ENROLL
+                if [ -n "$INPUT_ENROLL" ]; then
+                    if [[ "$INPUT_ENROLL" =~ ^[0-9a-f]{64}$ ]]; then
+                        OCTO_APP_ENROLL_TOKEN="$INPUT_ENROLL"
+                    else
+                        echo "  ⚠️  憑證碼格式不符 (應為 64 位小寫十六進位),保留原值。"
+                    fi
+                fi
+                if [ -z "$OCTO_APP_TOKEN" ] || [ -z "$OCTO_APP_ENROLL_TOKEN" ]; then
+                    echo "  ⚠️  授權碼與憑證碼都要有才會啟動 Octo App,目前尚缺。"
+                fi
+                OCTO_APP_ENABLED="true"
+            else
+                OCTO_APP_ENABLED="false"
             fi
             ;;
         5)
@@ -445,7 +493,7 @@ for agent in config.get('agents', []):
         [Ss])
             echo ""
             # 檢查是否有至少一個平台啟用
-            if [ "$TELEGRAM_ENABLED" != "true" ] && [ "$DISCORD_ENABLED" != "true" ] && [ "$SLACK_ENABLED" != "true" ]; then
+            if [ "$TELEGRAM_ENABLED" != "true" ] && [ "$DISCORD_ENABLED" != "true" ] && [ "$SLACK_ENABLED" != "true" ] && [ "$OCTO_APP_ENABLED" != "true" ]; then
                 echo "❌ 錯誤：至少需要啟用一個通訊通道！"
                 read -p "按 Enter 鍵繼續..." dummy
                 continue
@@ -483,6 +531,7 @@ for agent in config.get('agents', []):
                         TELEGRAM_ENABLED="false"; TELEGRAM_BOT_TOKEN=""; TELEGRAM_CHAT_ID=""
                         DISCORD_ENABLED="false"; DISCORD_TOKEN=""; DISCORD_SERVER_ID=""; DISCORD_CHANNEL_ID=""
                         SLACK_ENABLED="false"; SLACK_APP_TOKEN=""; SLACK_BOT_TOKEN=""; SLACK_WORKSPACE_ID=""; SLACK_CHANNEL_ID=""
+                        OCTO_APP_ENABLED="false"; OCTO_APP_TOKEN=""; OCTO_APP_ENROLL_TOKEN=""
                         TELEGRAM_GATEWAY_PORT=11440; ROUTER_PORT=12210
                         write_env_file
                         echo "✅ 所有通訊憑證 (.env) 已清除。"

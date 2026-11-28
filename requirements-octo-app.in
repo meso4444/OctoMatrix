@@ -1,0 +1,3 @@
+# Octo App gateway 需要的套件(只列直接依賴,版本與雜湊由 pip-compile 鎖定)
+cryptography
+aiohttp

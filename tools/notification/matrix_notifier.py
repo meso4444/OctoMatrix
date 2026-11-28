@@ -28,7 +28,11 @@
 import os
 import sys
 import json
+import re
 import html
+import base64
+import mimetypes
+import threading
 import logging
 from logging.handlers import RotatingFileHandler
 import argparse
@@ -109,6 +113,7 @@ class PlatformEnum(str, Enum):
     TELEGRAM = 'telegram'
     DISCORD = 'discord'
     SLACK = 'slack'
+    OCTO_APP = 'octo_app'
     EMAIL = 'email'
 
 
@@ -204,6 +209,68 @@ class TemplateManager:
 # ============================================================================
 # 平臺發送器 (Platform Senders)
 # ============================================================================
+
+# 目前這個執行緒正在處理哪個奧可托的訊息：router 的 handle() 設定，router 自己組的系統回覆(如「已指派…」)
+# 沒有 agent_name，OctoAppSender 靠它把回覆放進同一個聊天室。
+reply_ctx = threading.local()
+
+
+class OctoAppSender:
+    """Octo App 通道(PoC)：交給本機 octo_app_gateway(127.0.0.1)經中繼轉送。App 只顯示純文字，故去除 HTML 標籤。"""
+
+    def __init__(self):
+        from config import OCTO_APP_GATEWAY_PORT, OCTO_APP_STATE_DIR
+        self.url = f"http://127.0.0.1:{OCTO_APP_GATEWAY_PORT}/send"
+        self.token_path = os.path.join(OCTO_APP_STATE_DIR, '.local_token')
+
+    @staticmethod
+    def _plain(message: str) -> str:
+        return html.unescape(re.sub(r'<[^>]+>', '', message or ''))
+
+    @staticmethod
+    def _keep(message: str, fmt: Optional[str]) -> str:
+        """App 會自己渲染格式(router 自組訊息為 Telegram HTML 子集、agent 訊息為 Markdown),所以保留原文,不再去標籤。"""
+        return message or ''
+
+    FILE_MAX = 20 * 1024 * 1024   # 單檔上限(gateway 會分塊傳給 App);超過的改成文字通知
+
+    def _post(self, text: str = '', agent: Optional[str] = None, file: Optional[dict] = None, fmt: Optional[str] = None) -> bool:
+        try:
+            with open(self.token_path, 'r') as f:
+                token = f.read().strip()
+            body = {'text': text, 'device_id': 'all', 'agent': agent or getattr(reply_ctx, 'agent', None), 'fmt': fmt or 'html'}
+            if file:
+                body['file'] = file
+            resp = requests.post(self.url, json=body, headers={'X-Local-Token': token}, timeout=60 if file else 10)
+            return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"[Notifier] Octo App 發送失敗: {type(e).__name__}")
+            return False
+
+    def send(self, target_id: str, message: str, agent: Optional[str] = None, fmt: Optional[str] = None, **kwargs) -> bool:
+        text = self._keep(message, fmt)
+        chunks = [text[i:i+3800] for i in range(0, len(text), 3800)] or ['']
+        return all(self._post(c, agent, fmt=fmt) for c in chunks if c)
+
+    def send_file(self, target_id: str, file_path: str, file_type: str = 'document', caption: str = '', display_name: Optional[str] = None,
+                  agent: Optional[str] = None, fmt: Optional[str] = None, **kwargs) -> bool:
+        name = display_name or os.path.basename(file_path)
+        try:
+            size = os.path.getsize(file_path)
+            if size > self.FILE_MAX:
+                note = f"📎 {name}(檔案 {size // (1024 * 1024)}MB 超過 App 單檔上限 {self.FILE_MAX // (1024 * 1024)}MB)"
+                if caption:
+                    note += "\n" + self._plain(caption)
+                return self._post(note, agent, fmt='md')
+            with open(file_path, 'rb') as f:
+                raw = f.read()
+        except Exception as e:
+            logger.error(f"[Notifier] Octo App 讀檔失敗: {type(e).__name__}")
+            return False
+        mime = mimetypes.guess_type(name)[0] or ('video/webm' if file_path.lower().endswith('.webm') else 'application/octet-stream')
+        return self._post('', agent, file={'name': name, 'mime': mime, 'kind': file_type, 'caption': self._keep(caption, fmt),
+                                           'data': base64.b64encode(raw).decode()}, fmt=fmt)
+
 
 class TelegramSender:
     def __init__(self, bot_token: str):
@@ -412,13 +479,18 @@ class MatrixNotifier:
         if ds: senders['discord'] = DiscordSender(ds)
         sl = os.getenv('SLACK_BOT_TOKEN')
         if sl: senders['slack'] = SlackSender(sl)
+        try:
+            from config import PLATFORMS_ENABLED
+            if PLATFORMS_ENABLED.get('octo_app'): senders['octo_app'] = OctoAppSender()
+        except Exception as e:
+            logger.error(f"[Notifier] Octo App 發送端初始化失敗: {e}")
         return senders
 
     def _get_target_id(self, platform):
         from config import TELEGRAM_CHAT_ID, DISCORD_CHANNEL_ID, SLACK_CHANNEL_ID
         env_id = os.environ.get(f"{platform.upper()}_CHAT_ID") or os.environ.get(f"{platform.upper()}_CHANNEL_ID")
         if env_id: return env_id
-        return {'telegram': TELEGRAM_CHAT_ID, 'discord': DISCORD_CHANNEL_ID, 'slack': SLACK_CHANNEL_ID}.get(platform)
+        return {'telegram': TELEGRAM_CHAT_ID, 'discord': DISCORD_CHANNEL_ID, 'slack': SLACK_CHANNEL_ID, 'octo_app': 'all'}.get(platform)
 
     def notify(self, target_platform: str, template_id: str, context: Dict[str, Any], target_id: Optional[str] = None) -> bool:
         # 檢查平臺是否啟用
@@ -439,7 +511,7 @@ class MatrixNotifier:
         # 傳遞所有 platform-specific 參數
         return sender.send(target_id, message, **context.get('_platform_kwargs', {}))
 
-    def notify_file(self, target_platform: str, file_path: str, file_type: str = 'document', caption: str = '', target_id: Optional[str] = None, display_name: Optional[str] = None) -> bool:
+    def notify_file(self, target_platform: str, file_path: str, file_type: str = 'document', caption: str = '', target_id: Optional[str] = None, display_name: Optional[str] = None, agent: Optional[str] = None, fmt: Optional[str] = None) -> bool:
         # 檢查平臺是否啟用
         try:
             from config import PLATFORMS_ENABLED
@@ -454,7 +526,7 @@ class MatrixNotifier:
         if not target_id: target_id = self._get_target_id(target_platform)
         if not target_id: return False
         
-        return sender.send_file(target_id, file_path, file_type, caption, display_name=display_name)
+        return sender.send_file(target_id, file_path, file_type, caption, display_name=display_name, agent=agent, fmt=fmt)
 
 
 def get_router_url() -> str:
