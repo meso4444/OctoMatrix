@@ -179,19 +179,6 @@ class AtomicInjector:
                 logger.error(f"❌ [Injector] 物理注入失敗: {e}")
                 return False
 
-def _octo_app_api(method, path, payload=None):
-    """呼叫本機 octo_app_gateway 管理 API(127.0.0.1 + X-Local-Token)。回傳 (ok, dict)。"""
-    try:
-        import config
-        with open(os.path.join(config.OCTO_APP_STATE_DIR, '.local_token'), 'r') as f:
-            token = f.read().strip()
-        resp = requests.request(method, f"http://127.0.0.1:{config.OCTO_APP_GATEWAY_PORT}{path}", json=payload,
-                                headers={'X-Local-Token': token}, timeout=10)
-        d = resp.json()
-        return resp.status_code == 200 and d.get('status') == 'success', d
-    except Exception as e:
-        return False, {'error': type(e).__name__}
-
 
 class CommandHandler:
     def __init__(self, injector: AtomicInjector, notifier: MatrixNotifier, awake=None):
@@ -437,8 +424,6 @@ class CommandHandler:
                 else:
                     self.notifier.notify(msg.source, 'custom', {'content': f'❌ 找不到配置檔中的 Agent: {target_name}'})
             return True
-        elif any(is_cmd(cmd_content, c) for c in ('/app_devices', '/app_revoke')):
-            return self._handle_octo_app_cmd(msg, cmd_content)
         elif is_cmd(cmd_content, '/capture'):
             parts = content.split()
             if len(parts) > 1:
@@ -533,31 +518,6 @@ class CommandHandler:
             self._send_connected_ack(msg, target_agent, timestamp)
 
         return success
-
-    def _handle_octo_app_cmd(self, msg, cmd_content):
-        """Octo App 裝置管理(列出、撤銷)。App 不能自己下這個指令。註冊走設定精靈(授權碼與憑證碼寫進 .env),不在聊天裡配對。"""
-        def say(text): self.notifier.notify(msg.source, 'custom', {'content': text})
-        if msg.source == 'octo_app':
-            say('⛔ 此指令不能從 App 下達')
-            return True
-        parts = cmd_content.split()
-        cmd, arg = parts[0], (parts[1] if len(parts) > 1 else '')
-        if cmd == '/app_devices':
-            ok, d = _octo_app_api('GET', '/devices')
-            if not ok:
-                say('❌ 無法取得裝置列表')
-            elif not d.get('devices'):
-                say('目前沒有已連線過的 App 裝置')
-            else:
-                lines = [f"{html.escape(x['name'])} <code>{x['device_id']}</code> 最後上線: " + (datetime.fromtimestamp(x['last_seen']).strftime('%m-%d %H:%M') if x['last_seen'] else '從未') for x in d['devices']]
-                say('📱 App 裝置:\n' + '\n'.join(lines))
-        elif cmd == '/app_revoke':
-            if not arg:
-                say('用法: /app_revoke 裝置ID (用 /app_devices 查看)')
-            else:
-                ok, d = _octo_app_api('POST', '/devices/revoke', {'device_id': arg})
-                say('✅ 已撤銷該裝置' if ok else f"❌ 撤銷失敗: {d.get('error', 'gateway 無回應')}")
-        return True
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
