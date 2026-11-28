@@ -6,10 +6,8 @@ Octo App Gateway (PoC v0) - VM 端的 Octo App 通道。
 - App 裝置身份由本程式驗證(裝置金鑰 ECDSA P-256 challenge/response)，不信任中繼。
 - 收到 App 訊息 -> POST router /inject (source='octo_app')；router 回覆 -> 本機 API /send -> 中繼 -> App。
 - 離線補送：每個方向各自用序號(seq)，收到才 ack，重連後依序號補送，重複的丟棄。
-- 管理指令(配對/撤銷)只開在 127.0.0.1，且需 X-Local-Token(只有系統帳號讀得到)，由 router 的 /app_* 指令呼叫，
-  router 只接受 Telegram 來源的這些指令(App 不能自己核准自己)。
-
-PoC 範圍：訊框在 TLS 內為明文(尚未加 Noise)，只用測試訊息。協定細節見 octo-app-poc/spec/PROTOCOL.md。
+- 本機 API 只開在 127.0.0.1，且需 X-Local-Token(只有系統帳號讀得到)，只有 /send 一支，給 router 與 matrix_notifier 送訊息用。
+- 傳輸為 Noise XXpsk3 端到端加密，App 授權碼(app_token)就是配對，沒有配對碼流程。協定細節見 octo-app-poc/spec/PROTOCOL.md。
 設定檔(含註冊權杖，必須只有執行本程式的帳號讀得到，建議 0600)：OCTO_APP_CONFIG，預設 /etc/octo-app/config.json
   {"relay_url": "wss://<relay-host>", "vm_id": "<vm id>", "enroll_token": "<token>"}
 """
