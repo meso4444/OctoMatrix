@@ -499,6 +499,12 @@ def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     print(f"     ⏳ 等待 {name} CLI 啟動…")
     if not wait_for_prompt(session_name, name, engine, max_wait=60):
         print(f"     ❌ {name} 啟動失敗 (在 60 秒內未偵測到 {engine} 提示)")
+        # 啟動失敗也要解除旗標:否則 .fix_flag/.rotation_flag 永久殘留,該 agent 之後的用戶訊息全被暫存閘吞掉
+        for f_name in ['.rotation_flag', '.fix_flag']:
+            f_path = os.path.join(AGENT_HOME_BASE, name, 'octo_cyberbrain', f_name)
+            if os.path.exists(f_path):
+                try: os.remove(f_path)
+                except: pass
         return False
 
     time.sleep(3)
