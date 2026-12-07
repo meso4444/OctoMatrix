@@ -233,7 +233,7 @@ class CommandHandler:
 
         if is_interfering:
             flag_file = os.path.join(AGENT_HOME_BASE, target_agent, 'octo_cyberbrain', '.rotation_flag')
-            if os.path.exists(flag_file) and msg.source != 'system_flush':
+            if os.path.exists(flag_file) and msg.source not in ['reaper', 'system_flush']:
                 self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> System is undergoing GHOST deep reorganization, please wait until reset completes before executing window-interfering commands.'})
                 return True
 
@@ -501,13 +501,13 @@ Message from {MATRIX_USERNAME}:
         fix_flag = os.path.join(agent_dir, 'octo_cyberbrain', '.fix_flag')
         pending_user_file = os.path.join(agent_dir, 'octo_cyberbrain', 'pending_user.txt')
 
-        if msg.source != 'system_flush' and (os.path.exists(flag_file) or os.path.exists(fix_flag)):
+        if msg.source not in ['reaper', 'system_flush'] and (os.path.exists(flag_file) or os.path.exists(fix_flag)):
             try:
                 with open(pending_user_file, 'a', encoding='utf-8') as f:
                     if os.path.exists(pending_user_file) and os.path.getsize(pending_user_file) > 0:
                         f.write("\n\n")
                     f.write(content) # Only store pure user messages
-                if msg.source != 'awake':
+                if msg.source not in ['awake', 'reaper_idle']:
                     self.notifier.notify(msg.source, 'custom', {'content': f'🐚 <b>{target_agent}</b> is awakening the deep sea echoes, listening quietly...'})
                     sleepy_webm = os.path.join(agent_dir, 'avatar/emojis/sleepy.webm')
                     sleepy_png = os.path.join(agent_dir, 'avatar/emojis/sleepy.png')
@@ -518,10 +518,10 @@ Message from {MATRIX_USERNAME}:
             except Exception as e:
                 logger.error(f"❌ [Router] Failed to write temporary file: {e}")
 
-        success = self.injector.inject(final_message, target_agent, interrupt_first=(msg.source not in ['awake', 'system_flush']))
+        success = self.injector.inject(final_message, target_agent, interrupt_first=(msg.source not in ['awake', 'reaper_idle', 'system_flush']))
         if success:
             _reply_watch_on_inject(target_agent, msg.source)
-        if success and not voice_acked and msg.source != 'awake':
+        if success and not voice_acked and msg.source not in ['awake', 'reaper_idle']:
             self._send_connected_ack(msg, target_agent, timestamp)
 
         return success
