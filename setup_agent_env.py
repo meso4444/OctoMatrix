@@ -506,6 +506,12 @@ def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     print(f"     ⏳ Waiting for {name} CLI to start…")
     if not wait_for_prompt(session_name, name, engine, max_wait=60):
         print(f"     ❌ {name} startup failed (no {engine} prompt detected within 60 seconds)")
+        # Release the flags on a failed start too: otherwise .fix_flag/.rotation_flag stay forever and every later user message of this agent is swallowed by the pending gate
+        for f_name in ['.rotation_flag', '.fix_flag']:
+            f_path = os.path.join(AGENT_HOME_BASE, name, 'octo_cyberbrain', f_name)
+            if os.path.exists(f_path):
+                try: os.remove(f_path)
+                except: pass
         return False
 
     time.sleep(3)
