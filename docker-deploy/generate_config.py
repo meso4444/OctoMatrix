@@ -85,6 +85,13 @@ def generate_docker_compose(instance, user, script_dir, router_port=12210):
         }
     }
 
+def _default_menu(agents):
+    """內建功能鍵(醒醒、說明書、喚醒任務、奧可托狀態、重塑形象、餵食、玩耍,加各 Agent 的切換鍵),與 config_wizard 的「自動生成內建功能鍵」預設答案相同。"""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # 專案根目錄:builtin_menu.py、feed.py、play.py
+    from builtin_menu import build_builtin_menu
+    return build_builtin_menu(agents, {"switch_generic": True, "debug_buttons": True})
+
+
 def generate_config(instance, data, telegram_gateway_port=11440, router_port=12210):
     """生成實例配置 yaml（完整結構）"""
     agents = []
@@ -129,7 +136,7 @@ def generate_config(instance, data, telegram_gateway_port=11440, router_port=122
         "tmux": {
             "session_name": f"ai_{instance}"
         },
-        "menu": []
+        "menu": _default_menu(agents)
     }
 
 if __name__ == "__main__":

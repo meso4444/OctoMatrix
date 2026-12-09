@@ -258,6 +258,16 @@ class BuiltinMenu(unittest.TestCase):
                 cmd = b['command'].split()[0]
                 self.assertIn(cmd, src, f"{b['label']} 的指令 {cmd} 在 router 找不到處理")
 
+    def test_docker_generator_uses_the_same_menu(self):
+        import config_wizard, importlib.util
+        spec = importlib.util.spec_from_file_location('gen_cfg', os.path.join(WORK, 'docker-deploy', 'generate_config.py'))
+        gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
+        gen.user = 'tester'      # generate_config 讀的 user 是腳本主程式設的模組變數(既有寫法),測試直接補上
+        cfg = gen.generate_config('inst', 'Alpha:pi:work:desc|||Beta:claude:play:desc')
+        expected = config_wizard.build_builtin_menu(cfg['agents'], {'switch_generic': True, 'debug_buttons': True})
+        self.assertEqual(cfg['menu'], expected)
+        self.assertEqual([b['label'] for b in cfg['menu'][1]], ['☀️ 醒醒', '📖 說明書', '⏰ 喚醒任務', '🌊 奧可托狀態'])
+
 
 if __name__ == '__main__':
     try:
