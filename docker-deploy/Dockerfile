@@ -57,6 +57,8 @@ RUN pip install --no-cache-dir flask requests pyyaml apscheduler pillow discord.
 # 4. 複製核心原始碼與設定檔 (複製所需的最少檔案)
 COPY config.py /app/octomatrix/
 COPY octo_router.py /app/octomatrix/
+COPY feed.py /app/octomatrix/
+COPY play.py /app/octomatrix/
 COPY telegram_gateway.py /app/octomatrix/
 COPY discord_gateway.py /app/octomatrix/
 COPY slack_socket_gateway.py /app/octomatrix/

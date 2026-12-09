@@ -39,21 +39,20 @@ python3 toolbox/octo_generator.py --color 41 128 185 --headgear grad --eyewear m
 | `--item_r` | String | 右手持物 ID。預設 `none`。 | `magnifier` |
 | `--item_l` | String | 左手持物 ID。預設 `none`。 | `letter` |
 | `--blush_style`| String | 腮紅幾何樣式。預設 `oval`。 | `hearts`, `lightning` |
+| `--shape` | String | 本體形狀系列，`default`/`cat`/`devil`。預設 `default`。選 `cat`/`devil` 時 `--headgear` 改指向對應樣式 key。 | `cat`, `devil` |
 
 ---
 
 ## 👒 三、 資產與情緒索引 (Asset Index)
 
 > `HEADGEAR_OPTS` / `ITEM_OPTS` 現在是由 `_scan_option_ids()` 動態從程式碼原始碼掃描產生，不再是手動維護的寫死清單，因此執行 `--help` 看到的選項一定跟下方清單、跟實際程式邏輯完全同步。
->
-> public 版本不含 core 版本的 `--shape cat/devil` 貓咪／惡魔系列機制，`--headgear` 僅對應下方第 2 節清單。
 
 ### 1. 持物 ID (76 款，`--item_r` / `--item_l` 共用)
 `alarm_clock`, `alarm_clock_red`, `alarm_clock_yellow`, `axe`, `baguette`, `balloon`, `battery`, `bell`, `book`, `book_blue`, `book_magic`, `book_pink`, `bouquet_green`, `bouquet_kraft`, `bouquet_lavender`, `bow`, `brush_a`, `burger`, `cake`, `camera_a`, `camera_b`, `camera_c`, `candle_lantern`, `candy`, `candy_blue`, `candy_orange`, `candy_pink`, `candy_purple`, `candy_yellow`, `chinese_lantern`, `coffee_cup`, `compass`, `crystal_ball`, `donut_a`, `donut_b`, `donut_c`, `drumstick`, `duck`, `dumbbell`, `fan_a`, `fan_b`, `fan_c`, `flower`, `gameboy`, `gift_box_blue`, `gift_box_purple`, `gift_box_red`, `guitar`, `handbag_a`, `handbag_b`, `handbag_c`, `ice_cream`, `journal`, `key`, `laptop`, `letter`, `lollipop`, `magnifier`, `medal`, `medal_star`, `microphone`, `onigiri`, `plant_cactus`, `plant_leaf`, `potion_green`, `potion_purple`, `potion_red`, `shield`, `smartphone`, `spear`, `switch`, `sword`, `telescope`, `textbook`, `umbrella`, `wand`
 
 另外 `--item_r` / `--item_l` 皆可設為 `none`（不持道具，預設值），未計入以上 76 款計數。`chinese_lantern`(紅色中式燈籠)跟`candle_lantern`(西式蠟燭提燈，sumikko提供)是兩款視覺風格不同的獨立道具，選用時請注意風格區分。
 
-### 2. 頭部配件 ID (43 款)
+### 2. 頭部配件 ID (43 款，`--shape cat/devil` 時 `--headgear` 改指向下方第 5 節的貓咪/惡魔系列樣式)
 `antenna`, `apple`, `bear_ears`, `beret`, `bucket_hat`, `bunny_ears`, `cap`, `cap_black`, `cap_red`, `chef`, `cherry`, `cowboy_hat`, `cowboy_hat_brown`, `crown`, `fish`, `flower_crown`, `frog`, `grad`, `halo`, `hard_hat`, `headphones`, `ice_crown`, `jester`, `kabuto`, `kabuto_black`, `kabuto_red`, `magic_hat`, `mushroom`, `ninja`, `nurse`, `paper_boat`, `pirate`, `police`, `propeller`, `ribbon`, `santa`, `shiitake`, `sombrero`, `straw_hat`, `tophat`, `traffic_cone`, `viking`, `wizard`
 
 另外 `--headgear` 亦可設為 `none`（不佩戴頭飾，預設值），未計入以上 43 款計數。
@@ -64,7 +63,18 @@ python3 toolbox/octo_generator.py --color 41 128 185 --headgear grad --eyewear m
 ### 4. 腮紅樣式 ID
 `oval`, `dots`, `hearts`, `lightning`, `stars`, `swirls`
 
-### 5. 情緒 ID (`--mood`)
+### 5. 貓咪／惡魔系列 (`--shape cat` / `--shape devil`)
+`--shape` 為獨立於 `--headgear` 的 CLI 參數，決定本體是預設章魚形 (`default`)、貓咪 (`cat`) 還是惡魔 (`devil`)。選定 `cat`/`devil` 後，`--headgear` 改用於指定下方的畫風/主題樣式 key，不再是第 2 節的頭部配件清單。
+
+**貓咪系列 (`--shape cat`，5 家族 × 10 色 + starry 5 款 = 55 款)**
+- 家族前綴（互不相容的畫風世代）：`cat_round_`、`cat_classic_`、`cat_mecha_`、`cat_crystal_`、`cat_fairy_`
+- 10 色：`white`, `black`, `pink`, `blue`, `brown`, `yellow`, `calico`, `tiger`, `galaxy`, `floral`（例：`cat_round_black`, `cat_fairy_calico`）
+- 星空 5 款（獨立於家族×色彩組合外）：`cat_starry_midnight`, `cat_starry_twilight`, `cat_starry_nebula`, `cat_starry_ocean`, `cat_starry_aurora`
+
+**惡魔系列 (`--shape devil`，6 款)**
+`devil_leopard`, `devil_fire`, `devil_steampunk`, `devil_crystal`, `devil_shadow`, `devil_galaxy`
+
+### 6. 情緒 ID (`--mood`)
 `base`, `happy`, `love`, `wink`, `surprised`, `thinking`, `angry`, `sad`, `excited`, `cool`, `sleepy`, `sleeping`, `embarrassed`
 
 ---

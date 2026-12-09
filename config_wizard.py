@@ -582,6 +582,13 @@ def manage_menu():
             if prompt_bool("是否加入視覺形象建構功能 (/avatar_renew)?", True):
                 avatar_items.append({"label": "🎭 重塑形象", "command": "/avatar_renew {input}", "prompt": "請描述您期望的 Agent 視覺形象與性格特徵\n（也可輸入 list 查看歷史備份，或 restore <編號> 還原舊形象）:"})
                 append_to_menu(avatar_items)
+
+            if prompt_bool("是否加入餵食與玩耍功能 (/feed, /play)?", True):
+                import feed, play
+                append_to_menu([
+                    {"label": "🍮 餵食", "command": "/feed {input}", "prompt": f"想餵奧可托吃什麼？請輸入編號：{feed.menu_text()}"},
+                    {"label": "🎈 玩耍", "command": "/play {input}", "prompt": f"想和奧可托玩什麼？請輸入編號：{play.menu_text()}"},
+                ])
                 
             print("✅ 內建功能鍵已自動置底生成！")
             

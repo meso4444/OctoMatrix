@@ -29,6 +29,8 @@ import subprocess
 import time
 import requests
 import uuid
+import re
+import secrets
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, asdict
@@ -68,6 +70,38 @@ AGENT_HOME_BASE = os.path.join(script_dir, 'agent_home')
 
 # 暫存的 Avatar 更新 Token，格式： { agent_name: {"token": "...", "expires_at": datetime} }
 avatar_tokens = {}
+
+# 餵食/玩耍素材分階段上傳的「續傳憑證」：階段一(base + 表情)以 Token 上傳成功後發放，背景程序憑它分批上傳
+# food/、toy/ 底下的 webm；權限比 Token 窄，每批成功滾動延長效期，最後一批(final)或超限即失效。
+# 格式： { agent_name: {"ticket": "...", "expires_at": datetime, "max_expires_at": datetime, "batches": int, "notified": set} }
+avatar_stage_tickets = {}
+avatar_stage_lock = threading.Lock()
+STAGE_TICKET_ROLLING = timedelta(minutes=10)    # 每批成功後，效期延長為「現在 + 10 分鐘」
+STAGE_TICKET_MAX_AGE = timedelta(minutes=60)    # 絕對上限
+STAGE_MAX_BATCHES = 40                          # 一輪預期 16 批(餵食 8 + 玩耍 8)，留重試餘裕
+STAGE_MAX_BATCH_FILES = 8                       # 一批預期 4 檔
+STAGE_MAX_FILE_BYTES = 2 * 1024 * 1024
+STAGE_MAX_BATCH_BYTES = 8 * 1024 * 1024
+STAGE_FILE_RE = re.compile(r'^(food|toy)/[A-Za-z0-9_\-]+\.webm$')
+AVATAR_ABORT_FLAG = '.avatar_abort'             # 中止重塑旗標(置於 agent_home 下)，背景生成程序偵測到即自行終止並刪除旗標
+
+
+def _issue_stage_ticket(agent_name):
+    now = datetime.now()
+    ticket = secrets.token_urlsafe(24)
+    with avatar_stage_lock:
+        avatar_stage_tickets[agent_name] = {
+            "ticket": ticket, "expires_at": now + STAGE_TICKET_ROLLING, "max_expires_at": now + STAGE_TICKET_MAX_AGE,
+            "batches": 0, "notified": set(),
+        }
+    return ticket
+
+
+def _stage_generating(agent_name):
+    """該 Agent 是否有有效的續傳憑證(素材正在背景生成中)。"""
+    with avatar_stage_lock:
+        st = avatar_stage_tickets.get(agent_name)
+        return bool(st) and datetime.now() <= st["expires_at"] and datetime.now() <= st["max_expires_at"]
 
 # 固化端口訊息
 try:
@@ -346,14 +380,21 @@ class CommandHandler:
                 self.notifier.notify(msg.source, 'custom', {'content': f'🔄 已向 <b>[{t_agent}]</b> 發送完整規範重建指令'})
             return True
         elif is_cmd(cmd_content, '/avatar_renew'):
+            parts = content.split(' ', 1)
+            requirement = parts[1].strip() if len(parts) > 1 else "無特定需求"
+            req_lower = requirement.lower()
+            import config
+            if req_lower == 'abort':  # 中止不受冷卻與「生成中」限制
+                self._abort_avatar_renew(msg, target_agent)
+                return True
             if not check_cooldown(target_agent, 'avatar_renew'):
                 self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> 操作冷卻中，請稍後再試。'})
                 return True
-            parts = content.split(' ', 1)
-            requirement = parts[1].strip() if len(parts) > 1 else "無特定需求"
-            
+
             # [指令攔截] 檢查是否為歷史管理指令
-            req_lower = requirement.lower()
+            if req_lower != 'list' and _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
+                return True
             if req_lower == 'list':
                 self._list_avatar_backups(msg, target_agent)
                 return True
@@ -363,11 +404,13 @@ class CommandHandler:
                 self._restore_avatar_backup(msg, target_agent, restore_target)
                 return True
                 
-            # 產生 5 分鐘後過期的 Token
+            if self._reject_if_blocked(msg, target_agent):
+                return True
+            # 產生 15 分鐘後過期的 Token(生成慢的機器全套約 7-9 分鐘,上傳時才驗證)
             token = str(uuid.uuid4())
             avatar_tokens[target_agent] = {
                 "token": token,
-                "expires_at": datetime.now() + timedelta(minutes=5)
+                "expires_at": datetime.now() + timedelta(minutes=15)
             }
             
             import config
@@ -380,6 +423,10 @@ class CommandHandler:
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', 'Enter'], check=False)
             self.notifier.notify(msg.source, 'custom', {'content': f'🎨 已指派 <b>[{target_agent}]</b> 進行 Avatar 更新任務...'})
             return True
+        elif is_cmd(cmd_content, '/feed'):
+            return self._handle_feed(msg, target_agent, content)
+        elif is_cmd(cmd_content, '/play'):
+            return self._handle_play(msg, target_agent, content)
         elif is_cmd(cmd_content, '/inspect'):
             parts = content.split()
             if len(parts) > 1:
@@ -642,6 +689,119 @@ class CommandHandler:
         else:
             self.notifier.notify(msg.source, 'custom', {'content': "🎮 請發送 <code>/help</code> 查看可用指令。"})
 
+    def _agent_blocked(self, msg, target_agent):
+        """GHOST 輪替 / 修復期間 agent 無法回應;不經暫存閘的指令(餵食、玩耍)用此判斷與回覆。"""
+        if msg.source in ['reaper', 'system_flush']:
+            return False
+        cyber_dir = os.path.join(AGENT_HOME_BASE, target_agent, 'octo_cyberbrain')
+        return (os.path.exists(os.path.join(cyber_dir, '.rotation_flag'))
+                or os.path.exists(os.path.join(cyber_dir, '.fix_flag')))
+
+    def _reject_if_blocked(self, msg, target_agent):
+        if not self._agent_blocked(msg, target_agent):
+            return False
+        if msg.source not in ['awake', 'reaper_idle']:
+            self.notifier.notify(msg.source, 'custom', {'content': f'🐚 <b>{target_agent}</b> 正在喚醒深海回音，靜靜聆聽……'})
+            agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+            sleepy_webm = os.path.join(agent_dir, 'avatar/emojis/sleepy.webm')
+            sleepy_png = os.path.join(agent_dir, 'avatar/emojis/sleepy.png')
+            sleepy_path = sleepy_webm if os.path.exists(sleepy_webm) else sleepy_png
+            if os.path.exists(sleepy_path):
+                self.notifier.notify_file(msg.source, sleepy_path, file_type='sticker')
+        return True
+
+    def _handle_feed(self, msg, target_agent, content):
+        """餵食:驗證編號 → 計次(avatar_state/)→ 通過則先把物件 sticker 傳給使用者 → 一般注入 SOP。(與玩耍為獨立功能)"""
+        import config
+        import feed
+        if self._reject_if_blocked(msg, target_agent):
+            return True
+        parts = content.split(None, 1)
+        item = feed.get_item(parts[1] if len(parts) > 1 else '')
+        if item is None:
+            self.notifier.notify(msg.source, 'custom', {'content': f'請輸入餵食物件的編號：{feed.menu_text()}'})
+            return True
+        item_id, item_name = item
+        agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+        item_webm = os.path.join(agent_dir, feed.item_sticker_rel(item_id))
+        if not os.path.exists(item_webm):
+            if _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_STAGE_GENERATING.format(agent=target_agent)})
+                return True
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> 還沒有準備好餵食素材，請先執行 <code>/avatar_renew</code> 重新生成形象。'})
+            return True
+        if not self.injector.check_session(target_agent):
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> 的視窗目前不存在，請稍後再試。'})
+            return True
+        status, count = feed.try_count(
+            agent_dir, config.FEED_DAILY_LIMIT, config.FEED_COOLDOWN_SEC, config.FEED_COOLDOWN_COUNTS)
+        overlay_rel = None
+        if status == 'ok':
+            self.notifier.notify_file(msg.source, item_webm, file_type='sticker')
+            overlay_rel = feed.pick_overlay_rel(agent_dir, item_id)
+        prompt = config.get_feed_prompt(status, count, item_name, overlay_rel, config.FEED_DAILY_LIMIT)
+        self.injector.inject(prompt, target_agent)
+        _reply_watch_on_inject(target_agent, msg.source)
+        return True
+
+    def _handle_play(self, msg, target_agent, content):
+        """玩耍:驗證編號 → 計次(avatar_state/)→ 通過則先把物件 sticker 傳給使用者 → 一般注入 SOP。(與餵食為獨立功能)"""
+        import config
+        import play
+        if self._reject_if_blocked(msg, target_agent):
+            return True
+        parts = content.split(None, 1)
+        item = play.get_item(parts[1] if len(parts) > 1 else '')
+        if item is None:
+            self.notifier.notify(msg.source, 'custom', {'content': f'請輸入玩耍物件的編號：{play.menu_text()}'})
+            return True
+        item_id, item_name = item
+        agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+        item_webm = os.path.join(agent_dir, play.item_sticker_rel(item_id))
+        if not os.path.exists(item_webm):
+            if _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_STAGE_GENERATING.format(agent=target_agent)})
+                return True
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> 還沒有準備好玩耍素材，請先執行 <code>/avatar_renew</code> 重新生成形象。'})
+            return True
+        if not self.injector.check_session(target_agent):
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> 的視窗目前不存在，請稍後再試。'})
+            return True
+        status, count = play.try_count(
+            agent_dir, config.PLAY_DAILY_LIMIT, config.PLAY_COOLDOWN_SEC, config.PLAY_COOLDOWN_COUNTS)
+        overlay_rel = None
+        if status == 'ok':
+            self.notifier.notify_file(msg.source, item_webm, file_type='sticker')
+            overlay_rel = play.pick_overlay_rel(agent_dir, item_id)
+        prompt = config.get_play_prompt(status, count, item_name, overlay_rel, config.PLAY_DAILY_LIMIT)
+        self.injector.inject(prompt, target_agent)
+        _reply_watch_on_inject(target_agent, msg.source)
+        return True
+
+    def _abort_avatar_renew(self, msg, target_agent):
+        """中止進行中的重塑:使 Token 與續傳憑證失效;已進入階段二(憑證存在)則通知背景程序自行終止並整包還原最近一份備份。
+        只有 Token(Agent 尚未上傳)時舊形象沒被動過,不還原。"""
+        import glob
+        import config
+        COMMAND_COOLDOWNS.pop(f"{target_agent}_avatar_renew", None)  # 剛才被擋下的重塑嘗試已佔用冷卻，中止後要能立刻重來
+        with avatar_stage_lock:
+            had_ticket = avatar_stage_tickets.pop(target_agent, None) is not None
+        had_token = avatar_tokens.pop(target_agent, None) is not None
+        if not had_ticket and not had_token:
+            self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORT_NONE.format(agent=target_agent)})
+            return
+        if had_ticket:
+            try:
+                with open(os.path.join(AGENT_HOME_BASE, target_agent, AVATAR_ABORT_FLAG), 'w') as f:
+                    f.write(datetime.now().isoformat())
+            except OSError as e:
+                logger.warning(f"⚠️ [Router] 無法寫入 abort 旗標，背景程序將在下一批上傳被拒後自行結束: {e}")
+            avatar_dir = os.path.join(AGENT_HOME_BASE, target_agent, "avatar")
+            if glob.glob(os.path.join(avatar_dir, "history_*.zip")):
+                self._restore_avatar_backup(msg, target_agent, '1', for_abort=True)
+                return
+        self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORTED_NO_RESTORE.format(agent=target_agent)})
+
     def _list_avatar_backups(self, msg, target_agent):
         import glob
         import zipfile
@@ -706,7 +866,7 @@ class CommandHandler:
                     except:
                         pass
 
-    def _restore_avatar_backup(self, msg, target_agent, restore_target):
+    def _restore_avatar_backup(self, msg, target_agent, restore_target, for_abort=False):
         import glob
         import zipfile
         if not restore_target:
@@ -741,7 +901,7 @@ class CommandHandler:
         try:
             base_png_file = os.path.join(avatar_dir, "base.png")
             base_webm_file = os.path.join(avatar_dir, "base.webm")
-            if os.path.exists(base_png_file) or os.path.exists(base_webm_file):
+            if not for_abort and (os.path.exists(base_png_file) or os.path.exists(base_webm_file)):  # abort 時目前是半套狀態，不備份
                 timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                 current_backup = os.path.join(avatar_dir, f"history_{timestamp_str}.zip")
                 
@@ -782,7 +942,11 @@ class CommandHandler:
                 oldest = history_zips.pop(0)
                 os.remove(oldest)
                 
-            self.notifier.notify(msg.source, 'custom', {'content': f'✅ <b>[{target_agent}]</b> 頭像已成功從 <code>{os.path.basename(target_zip)}</code> 還原！'})
+            if for_abort:
+                import config
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORTED.format(agent=target_agent)})
+            else:
+                self.notifier.notify(msg.source, 'custom', {'content': f'✅ <b>[{target_agent}]</b> 頭像已成功從 <code>{os.path.basename(target_zip)}</code> 還原！'})
             
         except Exception as e:
             logger.error(f"❌ [Router] 還原頭像失敗: {e}")
@@ -1082,14 +1246,135 @@ def update_avatar():
                 if not target_path.startswith(os.path.abspath(avatar_dir)):
                     logger.warning(f"⚠️ [Router] 偵測到潛在的 Zip Slip 攻擊，拒絕解壓外部路徑: {member}")
                     return jsonify({"status": "failed", "error": "Invalid zip entry path"}), 400
+            # 階段一(只含 base + 表情):舊 avatar 的餵食/玩耍素材與新形象不符，先清除(舊版已在上面備份)，
+            # 由階段二憑續傳憑證分批重建；舊版生成器(zip 內仍含 food/、toy/)則照舊整包解包、不發憑證。
+            import shutil
+            import feed
+            has_item_assets = any(m.startswith(('food/', 'toy/')) for m in z.namelist())
+            if not has_item_assets:
+                for layout in feed.octo_items.LAYOUT.values():
+                    item_dir = os.path.join(avatar_dir, layout['dir'])
+                    if os.path.isdir(item_dir):  # 只清內容、保留目錄本身(setup_agent_env 建立時設好的擁有者與權限)
+                        for name in os.listdir(item_dir):
+                            path = os.path.join(item_dir, name)
+                            try:
+                                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+                            except OSError:
+                                pass
             z.extractall(avatar_dir)
-            
+
         logger.info(f"✅ [Router] Agent '{agent_name}' Avatar 檔案成功解包並寫入目錄。")
-        return jsonify({"status": "success"}), 200
+        if has_item_assets:
+            with avatar_stage_lock:
+                avatar_stage_tickets.pop(agent_name, None)
+            return jsonify({"status": "success"}), 200
+        stage_ticket = _issue_stage_ticket(agent_name)  # 同時使該 Agent 上一輪未完成的憑證失效
+        return jsonify({"status": "success", "stage_ticket": stage_ticket}), 200
         
     except Exception as e:
         logger.error(f"❌ [Router] 更新 Avatar 過程中發生異常: {e}")
         return jsonify({"status": "failed", "error": str(e)}), 500
+
+
+def _notify_primary(text, agent_name=None):
+    """背景執行緒(不在某則使用者訊息的處理流程內)主動通知用戶：送到最後一次對話的平台(.last_source)，
+    找不到、或該平台沒啟用，就退回有啟用的通道(Telegram 優先，其次 Octo App)。"""
+    platform = None
+    try:
+        with open(os.path.join(script_dir, '.last_source'), 'r') as f:
+            platform = json.load(f).get('platform')
+    except Exception:
+        pass
+    if not platform or not _platform_enabled(platform):
+        platform = _default_platform()
+    ctx = {'content': text}
+    if platform == 'octo_app' and agent_name:
+        ctx['_platform_kwargs'] = {'agent': agent_name}
+    return notifier.notify(platform, 'custom', ctx)
+
+
+def _stage_notify_completed(agent_name, st, avatar_dir):
+    """餵食/玩耍各自『全部物件單體都已存在』且本輪尚未通知，就由 router 直接發一則系統文案給用戶（不經 Agent）。
+    同一物件先寫疊加檔、最後寫單體檔，因此單體存在即代表該物件齊備。"""
+    import config
+    import feed
+    for kind in ('feed', 'play'):
+        if kind in st["notified"]:
+            continue
+        if all(os.path.exists(os.path.join(avatar_dir, feed.octo_items.item_rel(kind, i))) for i in feed.octo_items.IDS[kind]):
+            st["notified"].add(kind)
+            _notify_primary(config.AVATAR_STAGE_READY[kind].format(agent=agent_name), agent_name)
+
+
+@app.route('/api/internal/avatar/stage', methods=['POST'])
+def stage_avatar():
+    """階段二：背景生成器憑續傳憑證分批上傳餵食/玩耍素材(只允許 food/、toy/ 底下的 webm)。"""
+    import io
+    import zipfile
+    import feed
+    try:
+        agent_name = request.form.get('agent_name', '')
+        ticket = request.form.get('ticket', '')
+        final = request.form.get('final') == '1'
+        archive = request.files.get('archive')
+        if not agent_name or not ticket or not archive:
+            return jsonify({"status": "failed", "error": "Missing agent_name, ticket or archive"}), 400
+
+        with avatar_stage_lock:
+            st = avatar_stage_tickets.get(agent_name)
+            now = datetime.now()
+            if not st or not secrets.compare_digest(st["ticket"], ticket):
+                return jsonify({"status": "failed", "error": "Unauthorized: invalid ticket"}), 401
+            if now > st["expires_at"] or now > st["max_expires_at"]:
+                del avatar_stage_tickets[agent_name]
+                return jsonify({"status": "failed", "error": "Unauthorized: ticket expired"}), 401
+            if st["batches"] >= STAGE_MAX_BATCHES:
+                del avatar_stage_tickets[agent_name]
+                return jsonify({"status": "failed", "error": "Too many batches"}), 403
+
+        raw = archive.read(STAGE_MAX_BATCH_BYTES + 1)
+        if len(raw) > STAGE_MAX_BATCH_BYTES:
+            return jsonify({"status": "failed", "error": "Batch too large"}), 400
+        avatar_dir = os.path.join(AGENT_HOME_BASE, agent_name, "avatar")
+        alone_files = {feed.octo_items.item_rel(k, i) for k, ids in feed.octo_items.IDS.items() for i in ids}
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            infos = [i for i in z.infolist() if not i.is_dir()]
+            if not infos or len(infos) > STAGE_MAX_BATCH_FILES:
+                return jsonify({"status": "failed", "error": "Invalid batch file count"}), 400
+            for i in infos:
+                if not STAGE_FILE_RE.match(i.filename) or i.file_size > STAGE_MAX_FILE_BYTES:
+                    return jsonify({"status": "failed", "error": f"Invalid batch entry: {i.filename}"}), 400
+            blobs = []
+            for i in infos:
+                with z.open(i) as f:
+                    data = f.read(STAGE_MAX_FILE_BYTES + 1)
+                if len(data) > STAGE_MAX_FILE_BYTES:
+                    return jsonify({"status": "failed", "error": f"Entry too large: {i.filename}"}), 400
+                blobs.append((i.filename, data))
+        # 驗憑證、寫檔、計數在同一把鎖內完成：abort / 新一輪重塑取消憑證時不會有批次在其後才落檔
+        with avatar_stage_lock:
+            st = avatar_stage_tickets.get(agent_name)
+            if not st or not secrets.compare_digest(st["ticket"], ticket):
+                return jsonify({"status": "failed", "error": "Unauthorized: invalid ticket"}), 401
+            # 疊加檔先寫、單體檔最後寫；每檔先寫暫存再原子替換
+            for rel, data in sorted(blobs, key=lambda b: b[0] in alone_files):
+                dest = os.path.join(avatar_dir, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.tmp")
+                with open(tmp, 'wb') as f:
+                    f.write(data)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, dest)
+            st["batches"] += 1
+            st["expires_at"] = datetime.now() + STAGE_TICKET_ROLLING
+            _stage_notify_completed(agent_name, st, avatar_dir)
+            if final:
+                del avatar_stage_tickets[agent_name]
+        return jsonify({"status": "success"}), 200
+    except Exception as e:
+        logger.error(f"❌ [Router] 階段上傳素材異常: {e}")
+        return jsonify({"status": "failed", "error": str(e)}), 500
+
 
 def _platform_enabled(platform):
     import config

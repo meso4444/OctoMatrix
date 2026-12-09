@@ -164,6 +164,19 @@ CYBERBRAIN_INACTIVITY_CHECK_HOURS = int(_octo_config.get("inactivity_check_hours
 CYBERBRAIN_DND_RANGE = str(_octo_config.get("dnd_range", "2200-0700"))
 
 # ==========================================
+# 餵食 (feed) 與玩耍 (play)：兩個獨立功能，參數各自設定，皆為選填，未給用預設值
+# ==========================================
+_feed_config = _config.get("feed", {}) or {}
+FEED_DAILY_LIMIT = int(_feed_config.get("daily_limit", 9))           # 每日上限
+FEED_COOLDOWN_SEC = int(_feed_config.get("cooldown_sec", 3600))      # 冷卻秒數
+FEED_COOLDOWN_COUNTS = [int(x) for x in _feed_config.get("cooldown_counts", [3, 6])]  # 已完成幾次時需要冷卻
+
+_play_config = _config.get("play", {}) or {}
+PLAY_DAILY_LIMIT = int(_play_config.get("daily_limit", 9))           # 每日上限
+PLAY_COOLDOWN_SEC = int(_play_config.get("cooldown_sec", 3600))      # 冷卻秒數
+PLAY_COOLDOWN_COUNTS = [int(x) for x in _play_config.get("cooldown_counts", [3, 6])]  # 已完成幾次時需要冷卻
+
+# ==========================================
 # 消息模板加載 (新增)
 # ==========================================
 MESSAGE_TEMPLATES_PATH = os.path.join(BASE_DIR, "message_templates.yaml")
@@ -271,14 +284,25 @@ AVATAR_RENEW_PROMPT = f"""{SYS_PREFIX}
 我想更新我的 Avatar 形象，具體需求如下：
 {{requirement}}
 
-本次任務授權 Token 5 分鐘內有效：{{token}}
+本次任務授權 Token 15 分鐘內有效：{{token}}
 
 執行規則：
 1. 請先比對需求與 AGENT_AVATAR_GUIDE.md / octo_generator.py 目前支援的能力邊界。若需求不受支援（例如寫實人類相片、血腥、或生成器沒有的裝備），請保持你的角色性格溫和說明無法支援，並主動提供 1-2 個系統可支援的相近替代方案，在使用者同意前不得執行任何產圖指令。
 2. 若需求合規，僅能且必須使用原生 `toolbox/octo_generator.py` 進行生成；絕對禁止使用其他腳本、絕對禁止另外撰寫新的 Python/Shell 腳本產圖，也絕對禁止對 `octo_generator.py` 進行任何複製、修改或覆寫。呼叫腳本時請參照 `knowledge/AGENT_AVATAR_GUIDE.md` 中的指令範例設定各項參數，並務必附上上方的授權 Token。
-3. 生成完畢並自動打包上傳後，向 {MATRIX_USERNAME} 回報形象更新結果，並附上最新生成的心情貼圖展示。
+3. 指令輸出「表情更新成功」後(此時形象與全部表情已上傳完成)，向 {MATRIX_USERNAME} 回報形象更新結果，並附上最新生成的心情貼圖展示。餵食/玩耍素材會由生成器在背景自動陸續完成，完成時系統會直接通知用戶，你不需要等待，也不要重複執行生成指令。
 
 {SYS_PREFIX}請務必嚴格遵守上述規則進行回覆。"""
+
+# 餵食/玩耍素材分批生成期間與完成時，由 router 直接發給用戶的系統文案(不經 Agent)
+AVATAR_STAGE_READY = {
+    'feed': '🎉 <b>{agent}</b> 的餵食素材已準備好，可以用 /feed 或按鈕餵食囉',
+    'play': '🎉 <b>{agent}</b> 的玩耍素材已準備好，可以用 /play 或按鈕玩耍囉',
+}
+AVATAR_STAGE_GENERATING = '⏳ <b>{agent}</b> 的素材還在深海裡慢慢生成，請稍候一下'
+AVATAR_RENEW_GENERATING = '⏳ <b>{agent}</b> 的新形象還在深海裡慢慢成形，如果想立即重來，可以再按一次重塑形象按鈕並輸入 abort'
+AVATAR_RENEW_ABORTED = '🛑 已取消 <b>{agent}</b> 的重塑，形象已換回原本的樣子，可以重新生成了'
+AVATAR_RENEW_ABORTED_NO_RESTORE = '🛑 已取消 <b>{agent}</b> 的重塑，可以重新生成了'
+AVATAR_RENEW_ABORT_NONE = 'ℹ️ <b>{agent}</b> 目前沒有進行中的重塑'
 
 USER_MESSAGE_SOP = f"""{SYS_PREFIX}
 執行以下 [SOP]: (對話原則: {CONVERSATION_PRINCIPLE})
@@ -312,7 +336,10 @@ def get_help_text(CURRENT_AGENT):
     help_text += "• <code>/sys_refresh</code>：檢查並更新 Agent 的系統協定與規範。\n"
     help_text += "• <code>/avatar_renew {需求}</code>：重新定義並建構 Agent 的視覺形象與性格。\n"
     help_text += "• <code>/avatar_renew list</code>：查看歷史 Avatar 備份列表（附預覽圖）。\n"
-    help_text += "• <code>/avatar_renew restore {編號|檔名}</code>：還原至指定歷史版本。\n\n"
+    help_text += "• <code>/avatar_renew restore {編號|檔名}</code>：還原至指定歷史版本。\n"
+    help_text += "• <code>/avatar_renew abort</code>：中止進行中的重塑，並還原最近一份備份。\n"
+    help_text += "• <code>/feed {編號}</code>：餵食奧可托（每日有次數與冷卻限制）。\n"
+    help_text += "• <code>/play {編號}</code>：陪奧可托玩耍（每日有次數與冷卻限制）。\n\n"
     help_text += "<b>⏰ 自動化喚醒</b>\n"
     help_text += "• 請直接透過對話「要求 Agent 建立喚醒任務」，即可實現定時喚醒任務。可透過 <code>/awake_list</code> 查看完整的喚醒任務列表。\n\n"
     help_text += "───────────────────────────────\n"
@@ -337,3 +364,62 @@ def get_agent_intercom_sop(source_agent, message):
 {message}
 
 {SYS_PREFIX}請務必嚴格遵守上述 [SOP] 進行回覆。"""
+
+# 餵食/玩耍互動的注入提示(輕量,不走一般任務 SOP)
+INTERACTION_REPLY_LIMIT = 200   # 一般互動的文字回應字數上限
+
+_INTERACTION_TEXT = {
+    'feed': {
+        'tag': '餵食互動', 'act': '餵食', 'sticker_label': '吃{item}',
+        'ok': '{u}剛剛餵了你{item}，這是今天第 {count} 次餵食。',
+        'feel': '用你的個性自由表達吃到{item}的感受，並真誠感謝{u}',
+        'last': '這是今天最後一次：請在同一則文字裡表達你今天已經吃得很飽，請{u}明天再來。',
+        'cooldown': '{u}想餵你，但你剛吃過還不餓。',
+        'cooldown_ask': '用你的個性溫柔地請{u}晚點再來',
+        'full': '{u}想餵你，但你今天已經吃飽了。',
+        'full_ask': '用你的個性溫柔地請{u}明天再來',
+    },
+    'play': {
+        'tag': '玩耍互動', 'act': '玩耍', 'sticker_label': '玩{item}',
+        'ok': '{u}剛剛陪你玩{item}，這是今天第 {count} 次玩耍。',
+        'feel': '用你的個性自由表達玩到{item}的感受，並真誠感謝{u}',
+        'last': '這是今天最後一次：請在同一則文字裡表達你今天已經玩得很盡興，請{u}明天再來。',
+        'cooldown': '{u}想陪你玩，但你剛玩過需要休息一下。',
+        'cooldown_ask': '用你的個性溫柔地請{u}晚點再一起玩',
+        'full': '{u}想陪你玩，但你今天已經玩累了。',
+        'full_ask': '用你的個性溫柔地請{u}明天再一起玩',
+    },
+}
+
+
+def _interaction_prompt(kind, status, count, item_name, overlay_rel, daily_limit):
+    t = _INTERACTION_TEXT[kind]
+    u = MATRIX_USERNAME
+    mood_sticker = "python3 toolbox/matrix_notifier.py --file sticker avatar/emojis/{mood}.webm 發符合當下心情的貼圖"
+    if status == 'ok':
+        sticker = (f"python3 toolbox/matrix_notifier.py --file sticker {overlay_rel} 發送這張「{t['sticker_label'].format(item=item_name)}」的貼圖"
+                   if overlay_rel else mood_sticker)
+        text = (f"[{t['tag']}] {t['ok'].format(u=u, item=item_name, count=count)}\n"
+                f"請依序執行：\n1. {sticker}\n"
+                f"2. python3 toolbox/matrix_notifier.py '{{{t['feel'].format(u=u, item=item_name)}}}'\n"
+                f"文字回應限 {INTERACTION_REPLY_LIMIT} 字以內，不需執行其他任務步驟。")
+        if count >= daily_limit:
+            text += f"\n{t['last'].format(u=u)}"
+        return text
+    head, ask = (t['cooldown'], t['cooldown_ask']) if status == 'cooldown' else (t['full'], t['full_ask'])
+    return (f"[{t['tag']}] {head.format(u=u)}\n"
+            f"請依序執行：\n1. {mood_sticker}\n"
+            f"2. python3 toolbox/matrix_notifier.py '{{{ask.format(u=u)}}}'\n"
+            f"文字回應限 {INTERACTION_REPLY_LIMIT} 字以內。本次不計次，不需執行其他任務步驟。")
+
+def get_feed_prompt(status, count, item_name, overlay_rel=None, daily_limit=9):
+    """餵食奧可托注入給目前 Agent 的輕量 prompt(與玩耍互相獨立)。
+    status: 'ok' | 'cooldown' | 'full';count: 本次後(ok)或目前(拒絕)的今日次數;
+    overlay_rel: ok 時隨機挑出的「物件疊加 emoji」sticker 相對路徑(取代心情貼圖)。"""
+    return _interaction_prompt('feed', status, count, item_name, overlay_rel, daily_limit)
+
+def get_play_prompt(status, count, item_name, overlay_rel=None, daily_limit=9):
+    """玩耍奧可托注入給目前 Agent 的輕量 prompt(與餵食互相獨立)。
+    status: 'ok' | 'cooldown' | 'full';count: 本次後(ok)或目前(拒絕)的今日次數;
+    overlay_rel: ok 時隨機挑出的「物件疊加 emoji」sticker 相對路徑(取代心情貼圖)。"""
+    return _interaction_prompt('play', status, count, item_name, overlay_rel, daily_limit)
