@@ -270,7 +270,7 @@ In addition to natural language conversation, you can send system commands throu
 * **`/sys_refresh`**: Check and forcefully update the system protocols and behavioral rules that the Agent must follow.
 * **`/avatar_renew [Requirements]`**: Dynamically generate and update the Agent's exclusive Avatar sticker set based on the given requirements.
 * **`/avatar_renew abort`**: Abort a reshape in progress (also usable while the feed/play assets are still being generated in the background) and restore the latest backup.
-* **`/feed [number]`, `/play [number]`**: Feed and play, each with its own daily count and cooldown (adjustable in the `feed` and `play` sections of `config.yaml`: `daily_limit`, `cooldown_sec`, `cooldown_counts`). The assets are generated in batches in the background when the avatar is reshaped, and you are notified automatically when they are done; an existing Octo can backfill them with `tools/avatar/octo_avatar_backfill.py`. See `docs/FEED_PLAY_FLOW.md` for the flow.
+* **`/feed [number]`, `/play [number]`**: Feed and play, each with its own daily count and cooldown (adjustable in the `feed` and `play` sections of `config.yaml`: `daily_limit`, `cooldown_sec`, `cooldown_counts`). The assets are generated in batches in the background when the avatar is reshaped, and you are notified automatically when they are done; an existing Octo can backfill them with `tools/avatar/octo_avatar_backfill.py`.
 * **`/menu`**: Pop up a physical management key menu on supported platforms (like Telegram) for easy tapping by mobile users.
 * **`/help`**: Show the help menu listing available system commands and instructions.
 
