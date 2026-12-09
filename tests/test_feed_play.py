@@ -47,32 +47,42 @@ def make_msg(content, source='telegram'):
     return router.MCMessage(source=source, user_id='u', username='U', content=content, metadata={'target_agent': NAME})
 
 
+def day_start():
+    """今天本地 00:01 的時間戳:模擬的時間都落在同一天內,不會因為真實時間接近午夜而跨日(try_count 以日期做惰性歸零)。"""
+    lt = time.localtime(); return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 1, 0, 0, 0, -1))
+
+
+def count_at(mod, home, limit, cool, counts, ts):
+    """以模擬時間 ts 呼叫 try_count,並把計次檔的 mtime 對齊 ts(try_count 以 mtime 判斷冷卻與歸零,真實 mtime 會是『現在』)。"""
+    res = mod.try_count(home, limit, cool, counts, now_ts=ts)
+    p = os.path.join(home, 'avatar_state', os.path.basename(mod.__file__).replace('.py', '') + '_count.txt')
+    if os.path.exists(p): os.utime(p, (ts, ts))
+    return res
+
+
 class FeedCounting(unittest.TestCase):
     def test_item_parsing(self):
         self.assertEqual(feed.get_item('1')[0], feed.ITEMS[0][1])
         self.assertIsNone(feed.get_item('abc')); self.assertIsNone(feed.get_item('99')); self.assertIsNone(feed.get_item(''))
 
     def test_daily_limit_and_cooldown(self):
-        home = fresh_agent(); t = time.time()
-        res = [feed.try_count(home, 4, 3600, [2], now_ts=t + i) for i in range(6)]
+        home = fresh_agent(); t = day_start()
+        res = [count_at(feed, home, 4, 3600, [2], t + i) for i in range(6)]
         self.assertEqual([r[0] for r in res], ['ok', 'ok', 'cooldown', 'cooldown', 'cooldown', 'cooldown'])   # 完成 2 次後冷卻,冷卻不計次
-        res = feed.try_count(home, 4, 3600, [2], now_ts=t + 4000)
-        self.assertEqual(res, ('ok', 3))
-        self.assertEqual(feed.try_count(home, 4, 3600, [2], now_ts=t + 8000), ('ok', 4))
-        self.assertEqual(feed.try_count(home, 4, 3600, [2], now_ts=t + 12000)[0], 'full')
+        self.assertEqual(count_at(feed, home, 4, 3600, [2], t + 4000), ('ok', 3))
+        self.assertEqual(count_at(feed, home, 4, 3600, [2], t + 8000), ('ok', 4))
+        self.assertEqual(count_at(feed, home, 4, 3600, [2], t + 12000)[0], 'full')
 
     def test_lazy_reset_next_day(self):
-        home = fresh_agent(); t = time.time()
-        for i in range(2): feed.try_count(home, 2, 0, [], now_ts=t + i)
-        self.assertEqual(feed.try_count(home, 2, 0, [], now_ts=t + 5)[0], 'full')
-        p = os.path.join(home, 'avatar_state', 'feed_count.txt'); old = t - 2 * 86400
-        os.utime(p, (old, old))
-        self.assertEqual(feed.try_count(home, 2, 0, [], now_ts=t + 6), ('ok', 1))
+        home = fresh_agent(); t = day_start()
+        for i in range(2): count_at(feed, home, 2, 0, [], t + i)
+        self.assertEqual(count_at(feed, home, 2, 0, [], t + 5)[0], 'full')
+        self.assertEqual(count_at(feed, home, 2, 0, [], t + 86400 + 5), ('ok', 1))      # 隔天:惰性歸零
 
     def test_play_independent(self):
-        home = fresh_agent()
-        feed.try_count(home, 9, 0, [])
-        self.assertEqual(play.try_count(home, 9, 0, []), ('ok', 1))
+        home = fresh_agent(); t = day_start()
+        count_at(feed, home, 9, 0, [], t)
+        self.assertEqual(count_at(play, home, 9, 0, [], t + 1), ('ok', 1))
 
 
 class CommandFlow(unittest.TestCase):
