@@ -270,7 +270,7 @@ OctoMatrix 提供高度模組化的技能擴充機制。完整封裝規範請參
 * **`/sys_refresh`**：檢查並強制更新 Agent 所遵守的系統協定與行為規範。
 * **`/avatar_renew [需求]`**：根據給定的需求，動態為 Agent 生成並更新專屬的 Avatar 貼圖組。
 * **`/avatar_renew abort`**：中止進行中的重塑（餵食與玩耍素材仍在背景生成時也可使用），並還原最近一份備份。
-* **`/feed [編號]`、`/play [編號]`**：餵食與玩耍，各自有每日次數與冷卻（`config.yaml` 的 `feed`、`play` 區段可調：`daily_limit`、`cooldown_sec`、`cooldown_counts`）。素材由重塑形象時在背景分批生成，生成完成時會自動通知；舊的奧可托可用 `tools/avatar/octo_avatar_backfill.py` 補生成。流程見 `docs/FEED_PLAY_FLOW.md`。
+* **`/feed [編號]`、`/play [編號]`**：餵食與玩耍，各自有每日次數與冷卻（`config.yaml` 的 `feed`、`play` 區段可調：`daily_limit`、`cooldown_sec`、`cooldown_counts`）。素材由重塑形象時在背景分批生成，生成完成時會自動通知；舊的奧可托可用 `tools/avatar/octo_avatar_backfill.py` 補生成。
 * **`/menu`**：在支援的平臺上（如 Telegram）彈出實體管理按鍵選單，方便手機用戶點擊操作。
 * **`/help`**：顯示幫助選單，列出可用的系統指令與操作說明。
 
