@@ -89,6 +89,12 @@ AVATAR_ABORT_FLAG = '.avatar_abort'             # 中止重塑旗標(置於 agen
 def _issue_stage_ticket(agent_name):
     now = datetime.now()
     ticket = secrets.token_urlsafe(24)
+    # 上一輪被 abort 時 router 寫下的中止旗標:生成器以 Agent 帳號執行,在 sticky 的 agent_home 刪不掉 router 帳號擁有的檔案,
+    # 旗標殘留會讓新一輪的階段二一啟動就被看門狗殺掉。只有旗標擁有者(router)刪得掉,所以在發新憑證(階段二開始前)清掉。
+    try:
+        os.remove(os.path.join(AGENT_HOME_BASE, agent_name, AVATAR_ABORT_FLAG))
+    except OSError:
+        pass
     with avatar_stage_lock:
         avatar_stage_tickets[agent_name] = {
             "ticket": ticket, "expires_at": now + STAGE_TICKET_ROLLING, "max_expires_at": now + STAGE_TICKET_MAX_AGE,

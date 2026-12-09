@@ -7,7 +7,7 @@
 """
 import io, os, shutil, sys, tempfile, time, types, unittest, zipfile, importlib
 
-SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.environ.get('OCTO_REPO') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # OCTO_REPO 可指向 core 目錄,Http 類的測試同樣適用
 TMP = tempfile.mkdtemp(prefix='octo_feedplay_')
 WORK = os.path.join(TMP, 'repo')
 shutil.copytree(SRC, WORK, ignore=shutil.ignore_patterns('.git', '__pycache__', 'node_modules', '*.log', 'tests'))
@@ -199,6 +199,19 @@ class Http(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.home, router.AVATAR_ABORT_FLAG)))
         with open(base, 'rb') as f: self.assertEqual(f.read(), b'old-avatar')       # 已還原
         self.assertFalse(router._stage_generating(NAME))
+
+    def test_stale_abort_flag_is_cleared_when_next_round_gets_its_ticket(self):
+        # 生成器以 Agent 帳號執行,刪不掉 router 帳號寫的中止旗標;殘留會讓下一輪階段二一啟動就被看門狗殺掉。router 發新憑證時要自己清掉。
+        h = router.CommandHandler(Inj(), Notif())
+        self.assertEqual(self.upload_stage1().status_code, 200)               # 第一輪:階段一成功,發憑證
+        h.handle(make_msg('/avatar_renew abort'))                              # 中止:router 寫旗標
+        flag = os.path.join(self.home, router.AVATAR_ABORT_FLAG)
+        self.assertTrue(os.path.exists(flag))
+        router.avatar_tokens[NAME] = {'token': 'tok', 'expires_at': router.datetime.now() + router.timedelta(minutes=5)}
+        r = self.upload_stage1(); self.assertEqual(r.status_code, 200)         # 第二輪:階段一成功
+        self.assertIn('stage_ticket', r.get_json())
+        self.assertFalse(os.path.exists(flag))                                 # 旗標已被 router 清掉,階段二不會被立刻終止
+        self.assertEqual(self.stage(r.get_json()['stage_ticket'], {'food/drink.webm': b'ok'}).status_code, 200)
 
 
 if __name__ == '__main__':
