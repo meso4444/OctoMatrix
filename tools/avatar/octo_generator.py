@@ -523,6 +523,162 @@ def _draw_mage_wand(d, cx, cy, kind):
         d.rectangle([cx - 1, cy + 6, cx + 1, cy + 10], fill=(96, 44, 24, 255)); spark((255, 160, 80, 255))
 
 
+# ── Bloom flower headgear (big flower on a short stem; flower centre (32,8)) ──────
+_BL_STEM = (60, 160, 70, 255); _BL_STEM_D = (35, 110, 45, 255); _BL_LEAF = (80, 190, 85, 255)
+_BL_CLASSIC = {  # name: (petal, petal shade)
+    "red":    ((225, 55, 60, 255),   (170, 30, 40, 255)),
+    "blue":   ((70, 130, 225, 255),  (40, 85, 175, 255)),
+    "white":  ((250, 248, 250, 255), (205, 200, 215, 255)),
+    "pink":   ((255, 140, 185, 255), (215, 95, 145, 255)),
+    "purple": ((160, 100, 220, 255), (115, 65, 175, 255)),
+}
+
+
+def _draw_bloom_flower(d, kind):
+    if kind in ("leaf", "sprout"):
+        _draw_bloom_leaf(d, kind); return
+    CX, CY = 32, 8
+    d.line([CX, CY + 4, CX, 19], fill=_BL_STEM, width=2)
+    d.line([CX + 1, CY + 4, CX + 1, 19], fill=_BL_STEM_D, width=1)
+    d.polygon([(CX + 1, 16), (CX + 6, 13), (CX + 5, 17)], fill=_BL_LEAF)
+
+    def ring(n, r, pr, color, shade=None, start=-math.pi / 2):
+        for i in range(n):
+            a = start + i * 2 * math.pi / n
+            x = CX + round(math.cos(a) * r); y = CY + round(math.sin(a) * r)
+            d.ellipse([x - pr, y - pr, x + pr, y + pr], fill=color)
+            if shade: d.point([x, y + pr], fill=shade)
+
+    if kind in _BL_CLASSIC:
+        pc, pd = _BL_CLASSIC[kind]
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            x = CX + round(math.cos(a) * 4.5); y = CY + round(math.sin(a) * 4.5)
+            d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=pc)
+            d.point([x + 1, y + 2], fill=pd); d.point([x, y + 3], fill=pd)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 215, 60, 255))
+        d.point([CX + 1, CY + 1], fill=(220, 165, 20, 255)); d.point([CX, CY + 2], fill=(220, 165, 20, 255))
+    elif kind == "sakura":
+        P, PD = (255, 175, 205, 255), (235, 120, 165, 255)
+        ring(5, 4, 3, P, PD)
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            d.point([CX + round(math.cos(a) * 7), CY + round(math.sin(a) * 7)], fill=(0, 0, 0, 0))
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 235, 200, 255))
+        for ox, oy in [(0, -1), (-1, 1), (1, 1)]: d.point([CX + ox, CY + oy], fill=PD)
+    elif kind == "sunflower":
+        ring(8, 5, 2, (255, 205, 40, 255), (230, 150, 20, 255))
+        d.ellipse([CX - 3, CY - 3, CX + 3, CY + 3], fill=(110, 65, 25, 255))
+        for ox, oy in [(-1, -1), (1, 0), (-1, 1), (0, -2)]: d.point([CX + ox, CY + oy], fill=(70, 40, 15, 255))
+        d.point([CX + 1, CY - 1], fill=(160, 105, 45, 255))
+    elif kind == "daisy":
+        for i in range(10):
+            a = -math.pi / 2 + i * 2 * math.pi / 10
+            x1 = CX + round(math.cos(a) * 7); y1 = CY + round(math.sin(a) * 7)
+            d.line([CX, CY, x1, y1], fill=(255, 255, 255, 255), width=2)
+            d.point([x1, y1], fill=(225, 225, 235, 255))
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 205, 40, 255))
+        d.point([CX + 1, CY + 1], fill=(225, 160, 20, 255))
+    elif kind == "tulip":
+        R, RD, RL = (225, 50, 70, 255), (170, 25, 45, 255), (250, 110, 120, 255)
+        d.polygon([(CX - 5, CY - 6), (CX - 5, CY + 2), (CX, CY + 4), (CX, CY - 3)], fill=R)
+        d.polygon([(CX + 5, CY - 6), (CX + 5, CY + 2), (CX, CY + 4), (CX, CY - 3)], fill=R)
+        d.polygon([(CX - 3, CY - 4), (CX - 3, CY + 3), (CX, CY + 5), (CX + 3, CY + 3), (CX + 3, CY - 4), (CX, CY - 7)], fill=RL)
+        d.line([CX, CY - 6, CX, CY + 4], fill=RD, width=1)
+        d.point([CX - 4, CY - 6], fill=(0, 0, 0, 0)); d.point([CX + 4, CY - 6], fill=(0, 0, 0, 0))
+    elif kind == "morning_glory":
+        B, BD = (95, 110, 225, 255), (60, 70, 175, 255)
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=B)
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            d.line([CX, CY, CX + round(math.cos(a) * 4), CY + round(math.sin(a) * 4)], fill=(210, 220, 255, 255), width=1)
+            d.point([CX + round(math.cos(a + math.pi / 5) * 6), CY + round(math.sin(a + math.pi / 5) * 6)], fill=BD)
+        d.ellipse([CX - 1, CY - 1, CX + 1, CY + 1], fill=(255, 245, 160, 255))
+    elif kind == "rose":
+        R1, R2, R3, RD = (215, 40, 60, 255), (240, 80, 95, 255), (190, 25, 50, 255), (140, 15, 35, 255)
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=R1)
+        d.ellipse([CX - 4, CY - 4, CX + 4, CY + 4], fill=R2, outline=R3)
+        d.ellipse([CX - 2, CY - 3, CX + 3, CY + 2], fill=R1, outline=RD)
+        d.arc([CX - 1, CY - 2, CX + 2, CY + 1], 0, 270, fill=RD)
+        d.point([CX - 5, CY - 3], fill=R3); d.point([CX + 5, CY + 2], fill=R3)
+    elif kind == "cosmos":
+        P = (255, 130, 175, 255)
+        ring(8, 4, 2, P, (225, 85, 135, 255))
+        d.ellipse([CX - 3, CY - 3, CX + 3, CY + 3], fill=P)
+        d.ellipse([CX - 1, CY - 1, CX + 1, CY + 1], fill=(255, 205, 40, 255))
+        for i in range(8):
+            a = -math.pi / 2 + i * 2 * math.pi / 8
+            d.point([CX + round(math.cos(a) * 6), CY + round(math.sin(a) * 6)], fill=(0, 0, 0, 0))
+    elif kind == "lotus":
+        PL, PM, PD = (255, 205, 225, 255), (250, 150, 190, 255), (225, 100, 150, 255)
+        d.polygon([(CX - 7, CY - 2), (CX - 3, CY + 3), (CX - 1, CY - 1)], fill=PL)
+        d.polygon([(CX + 7, CY - 2), (CX + 3, CY + 3), (CX + 1, CY - 1)], fill=PL)
+        d.polygon([(CX - 5, CY - 6), (CX - 4, CY + 3), (CX, CY + 1)], fill=PM)
+        d.polygon([(CX + 5, CY - 6), (CX + 4, CY + 3), (CX, CY + 1)], fill=PM)
+        d.polygon([(CX, CY - 7), (CX - 3, CY + 3), (CX + 3, CY + 3)], fill=PD)
+        d.line([CX, CY - 5, CX, CY + 1], fill=PM, width=1)
+        d.rectangle([CX - 2, CY + 3, CX + 2, CY + 4], fill=(255, 215, 70, 255))
+    elif kind == "poppy":
+        ring(4, 3, 3, (255, 95, 45, 255), (215, 55, 25, 255), start=-math.pi / 4)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(45, 30, 40, 255))
+        for ox, oy in [(-3, 0), (3, 0), (0, -3), (0, 3)]: d.point([CX + ox, CY + oy], fill=(45, 30, 40, 255))
+        d.point([CX, CY], fill=(120, 130, 60, 255))
+    elif kind == "hydrangea":
+        cols = [(95, 125, 230, 255), (140, 110, 230, 255), (120, 165, 245, 255), (185, 130, 235, 255)]
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=(120, 140, 235, 255))
+        spots = [(-4, -3), (0, -5), (4, -3), (-5, 1), (-1, -1), (3, 1), (5, -1), (-3, 4), (1, 3), (4, 4), (-1, 5), (0, 1)]
+        for i, (ox, oy) in enumerate(spots):
+            for dx, dy in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]:
+                d.point([CX + ox + dx, CY + oy + dy], fill=cols[i % 4])
+            d.point([CX + ox, CY + oy], fill=(235, 240, 255, 255))
+    elif kind == "pansy":
+        PU, PUD, YE = (150, 85, 210, 255), (100, 50, 160, 255), (255, 215, 70, 255)
+        d.ellipse([CX - 6, CY - 6, CX - 1, CY - 1], fill=PU); d.ellipse([CX + 1, CY - 6, CX + 6, CY - 1], fill=PU)
+        d.ellipse([CX - 7, CY - 2, CX - 2, CY + 3], fill=PU); d.ellipse([CX + 2, CY - 2, CX + 7, CY + 3], fill=PU)
+        d.ellipse([CX - 4, CY, CX + 4, CY + 6], fill=YE)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=PUD)
+        d.point([CX, CY], fill=YE)
+        for ox in (-2, 0, 2): d.line([CX + ox, CY + 2, CX + ox, CY + 5], fill=PUD, width=1)
+
+
+# ── 花苗葉子（單葉斜上 = leaf、雙葉 = sprout），沿用短莖 ───────────────
+_BL_LEAF_A = (96, 205, 92, 255); _BL_LEAF_B = (58, 160, 70, 255)
+_BL_LEAF_L = (150, 230, 130, 255); _BL_RIB = (40, 125, 55, 255)
+
+
+def _bl_leaf_shape(d, base, tip, width, bend):
+    bx, by = base; tx, ty = tip
+    L = math.hypot(tx - bx, ty - by)
+    ax, ay = (tx - bx) / L, (ty - by) / L
+    nx, ny = -ay, ax
+    up, low = [], []
+    for i in range(13):
+        u = i / 12
+        w = width * (math.sin(math.pi * u) ** 0.85)
+        cx = bx + (tx - bx) * u + nx * bend * math.sin(math.pi * u)
+        cy = by + (ty - by) * u + ny * bend * math.sin(math.pi * u)
+        up.append((cx - nx * w, cy - ny * w)); low.append((cx + nx * w, cy + ny * w))
+    d.polygon(up + low[::-1], fill=_BL_LEAF_A)
+    d.polygon(low + [(tx, ty), (bx, by)], fill=_BL_LEAF_B)
+    d.line([bx, by, tx, ty], fill=_BL_RIB, width=1)
+    d.point([round(up[4][0]), round(up[4][1])], fill=_BL_LEAF_L)
+    d.point([round(up[6][0]), round(up[6][1])], fill=_BL_LEAF_L)
+
+
+def _draw_bloom_leaf(d, kind):
+    d.line([32, 13, 32, 19], fill=_BL_STEM, width=2)
+    d.line([33, 13, 33, 19], fill=_BL_STEM_D, width=1)
+    if kind == "leaf":
+        _bl_leaf_shape(d, (32, 13), (45, 4), 3.6, 1.2)
+    else:  # sprout
+        _bl_leaf_shape(d, (32, 13), (21, 5), 3.2, -1.0)
+        _bl_leaf_shape(d, (33, 13), (44, 5), 3.2, 1.0)
+
+
+_BLOOM_KINDS = ["leaf", "sprout"] + list(_BL_CLASSIC) + ["sakura", "sunflower", "daisy", "tulip", "morning_glory",
+                                     "rose", "cosmos", "lotus", "poppy", "hydrangea", "pansy"]
+
+
 def generate_octopus_image(body_rgb=(150, 150, 150),
                             mood="base", eyewear="none",
                             headgear="none", item_r="none", item_l="none",
@@ -719,6 +875,7 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
     elif headgear == "mage_set_midnight_yellow":_draw_mage_hat_midnight(draw)
     elif headgear == "mage_set_floppy_yellow":_draw_mage_hat_floppy(draw)
     elif headgear == "mage_set_owl_yellow":   _draw_mage_owl(draw)
+    elif headgear.startswith("bloom_") and headgear[6:] in _BLOOM_KINDS: _draw_bloom_flower(draw, headgear[6:])
     elif headgear == "bucket_hat":   draw.ellipse([14,18,50,26],fill=TAN); draw.rectangle([22,12,42,19],fill=TAN); draw.ellipse([22,10,42,13],fill=TAN); draw.rectangle([22,11,42,12],fill=TAN); draw.rectangle([22,16,42,17],fill=(160,130,100,255))
 
     def draw_fleshy_tentacle(anchor_x, anchor_y, side, stretch, hook_w, hook_h):
@@ -1839,6 +1996,8 @@ def _scan_option_ids(var_name):
     return ['none'] + seen
 
 HEADGEAR_OPTS = _scan_option_ids('headgear')
+# 花系列頭飾(bloom_*)以 startswith 判斷,上面的掃描抓不到,在這裡補進選項清單
+HEADGEAR_OPTS += [f'bloom_{k}' for k in _BLOOM_KINDS if f'bloom_{k}' not in HEADGEAR_OPTS]
 
 EYEWEAR_OPTS  = ['none','glasses','round_glasses','monocle','monocle_left']
 

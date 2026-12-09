@@ -57,6 +57,8 @@ python3 toolbox/octo_generator.py --color 41 128 185 --headgear grad --eyewear m
 
 另外 `--headgear` 亦可設為 `none`（不佩戴頭飾，預設值），未計入以上 43 款計數。
 
+另有**花系列頭飾**（18 款，`--headgear bloom_<名稱>`，不計入上述 43 款）：`bloom_leaf`（單葉）、`bloom_sprout`（雙葉）、經典五色 `bloom_red`、`bloom_blue`、`bloom_white`、`bloom_pink`、`bloom_purple`，以及 `bloom_sakura`（櫻花）、`bloom_sunflower`（向日葵）、`bloom_daisy`（雛菊）、`bloom_tulip`（鬱金香）、`bloom_morning_glory`（牽牛花）、`bloom_rose`（玫瑰）、`bloom_cosmos`（波斯菊）、`bloom_lotus`（蓮花）、`bloom_poppy`（罌粟花）、`bloom_hydrangea`（繡球花）、`bloom_pansy`（三色堇）。花長在頭頂的短莖上，僅用於預設體型（`--shape default`）。
+
 ### 3. 眼部配件 ID (`--eyewear`)
 `none`, `glasses`, `round_glasses`, `monocle`, `monocle_left`
 
