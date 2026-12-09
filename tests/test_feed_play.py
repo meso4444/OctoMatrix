@@ -224,6 +224,41 @@ class Http(unittest.TestCase):
         self.assertEqual(self.stage(r.get_json()['stage_ticket'], {'food/drink.webm': b'ok'}).status_code, 200)
 
 
+class BuiltinMenu(unittest.TestCase):
+    """setup config 的內建功能鍵要與 core 的 provision_agent_config.build_menu 對齊(深海能量與祝福卡除外)。"""
+    AGENTS = [{'name': 'Alpha'}, {'name': 'Beta'}]
+
+    def test_core_aligned_rows(self):
+        import config_wizard
+        menu = config_wizard.build_builtin_menu(self.AGENTS, {'switch_generic': False, 'debug_buttons': False})
+        labels = [[b['label'] for b in row] for row in menu]
+        self.assertEqual(labels, [['🐙 喚醒 Alpha', '🐙 喚醒 Beta'],
+                                  ['☀️ 醒醒', '📖 說明書', '⏰ 喚醒任務', '🌊 奧可托狀態'],
+                                  ['🎭 重塑形象', '🍮 餵食', '🎈 玩耍']])
+        cmds = {b['label']: b['command'] for row in menu for b in row}
+        self.assertEqual(cmds['☀️ 醒醒'], '/fix {input}'); self.assertEqual(cmds['🌊 奧可托狀態'], '/status')
+        self.assertEqual(cmds['🍮 餵食'], '/feed {input}'); self.assertEqual(cmds['🎈 玩耍'], '/play {input}')
+        avatar = [b for row in menu for b in row if b['label'] == '🎭 重塑形象'][0]
+        self.assertIn('abort', avatar['prompt'])
+        self.assertNotIn('能量', str(menu)); self.assertNotIn('祝福卡', str(menu))      # 深海能量只有 core 有;祝福卡尚未移植
+
+    def test_public_extras_are_last_and_optional(self):
+        import config_wizard
+        full = config_wizard.build_builtin_menu(self.AGENTS, {})
+        self.assertEqual([b['label'] for b in full[-1]], ['📸 狀態擷取', '🔍 健檢', '🛑 中斷'])
+        off = config_wizard.build_builtin_menu(self.AGENTS, {'debug_buttons': False, 'feed_play_buttons': False, 'avatar_renew_button': False,
+                                                              'system_buttons': False, 'agent_action_buttons': False})
+        self.assertEqual(off, [])
+
+    def test_every_button_command_has_a_handler(self):
+        import config_wizard
+        with open(os.path.join(WORK, 'octo_router.py'), encoding='utf-8') as f: src = f.read()
+        for row in config_wizard.build_builtin_menu(self.AGENTS, {'switch_generic': True}):
+            for b in row:
+                cmd = b['command'].split()[0]
+                self.assertIn(cmd, src, f"{b['label']} 的指令 {cmd} 在 router 找不到處理")
+
+
 if __name__ == '__main__':
     try:
         unittest.main(verbosity=2, exit=False)

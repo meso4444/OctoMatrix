@@ -473,6 +473,63 @@ def manage_cyberbrain():
                 del CONFIG["default_cleanup_policy"]
             break
 
+def build_builtin_menu(agents, opts):
+    """內建功能鍵,順序、文字、指令與提示與 core 的 provision_agent_config.build_menu 對齊(醒醒、說明書、喚醒任務、奧可托狀態一列;
+    重塑形象、餵食、玩耍一列)。差異:深海能量只有 core 有,這裡沒有;祝福卡尚未移植,所以沒有祝福卡鍵;
+    public 另有的選配鍵(通用切換、狀態擷取、健檢、中斷)接在最後,各自可關。回傳 Row 清單,每 Row 最多 4 顆。"""
+    menu = []
+
+    def append_to_menu(items):
+        row = []
+        for item in items:
+            row.append(item)
+            if len(row) == 4:
+                menu.append(row)
+                row = []
+        if row:
+            menu.append(row)
+
+    switch_items = []
+    if opts.get("switch_generic", False):
+        switch_items.append({"label": "🔄 切換 Agent", "command": "/switch {input}", "prompt": "請輸入要切換的 Agent 名稱:"})
+    if opts.get("agent_action_buttons", True):
+        for agent in agents:
+            name = agent.get("name")
+            if name:
+                switch_items.append({"label": f"🐙 喚醒 {name}", "command": f"/switch {name}"})
+    if switch_items:
+        append_to_menu(switch_items)
+
+    if opts.get("system_buttons", True):
+        append_to_menu([
+            {"label": "☀️ 醒醒", "command": "/fix {input}", "prompt": "請輸入要醒醒的奧可托名稱:"},
+            {"label": "📖 說明書", "command": "/help"},
+            {"label": "⏰ 喚醒任務", "command": "/awake_list"},
+            {"label": "🌊 奧可托狀態", "command": "/status"},
+        ])
+
+    feature_items = []
+    if opts.get("avatar_renew_button", True):
+        feature_items.append({
+            "label": "🎭 重塑形象", "command": "/avatar_renew {input}",
+            "prompt": "請描述您期望的 Agent 視覺形象與性格特徵\n（也可輸入 list 查看歷史備份，restore <編號> 還原舊形象，或 abort 取消正在進行的重塑並還原）:",
+        })
+    if opts.get("feed_play_buttons", True):
+        import feed, play
+        feature_items.append({"label": "🍮 餵食", "command": "/feed {input}", "prompt": f"想餵奧可托吃什麼？請輸入編號：{feed.menu_text()}"})
+        feature_items.append({"label": "🎈 玩耍", "command": "/play {input}", "prompt": f"想和奧可托玩什麼？請輸入編號：{play.menu_text()}"})
+    if feature_items:
+        append_to_menu(feature_items)
+
+    if opts.get("debug_buttons", True):
+        append_to_menu([
+            {"label": "📸 狀態擷取", "command": "/capture {input}", "prompt": "請輸入要擷取狀態的 Agent 名稱:"},
+            {"label": "🔍 健檢", "command": "/inspect {input}", "prompt": "請輸入要檢查的 Agent 名稱:"},
+            {"label": "🛑 中斷", "command": "/interrupt"},
+        ])
+    return menu
+
+
 def manage_menu():
     global CONFIG
     if "menu" not in CONFIG or not isinstance(CONFIG["menu"], list):
@@ -539,57 +596,16 @@ def manage_menu():
         elif choice == 'g':
             print("\n開始生成內建功能鍵...")
             
-            def append_to_menu(items):
-                current_row = []
-                for item in items:
-                    current_row.append(item)
-                    if len(current_row) == 4:
-                        CONFIG["menu"].append(current_row)
-                        current_row = []
-                if current_row:
-                    CONFIG["menu"].append(current_row)
+            opts = {
+                "switch_generic": prompt_bool("是否加入帶參數的切換功能 (/switch {input})?", True),
+                "agent_action_buttons": prompt_bool("是否為目前已建立的 Agent 加入專屬切換快捷鍵?", True),
+                "system_buttons": prompt_bool("是否加入系統營運與控制功能 (醒醒 /fix、說明書 /help、喚醒任務 /awake_list、奧可托狀態 /status)?", True),
+                "avatar_renew_button": prompt_bool("是否加入視覺形象建構功能 (/avatar_renew)?", True),
+                "feed_play_buttons": prompt_bool("是否加入餵食與玩耍功能 (/feed, /play)?", True),
+                "debug_buttons": prompt_bool("是否加入進階除錯功能 (/capture, /inspect, /interrupt;core 沒有這三顆)?", True),
+            }
+            CONFIG["menu"].extend(build_builtin_menu(CONFIG.get("agents", []), opts))
 
-            switch_items = []
-            if prompt_bool("是否加入帶參數的切換功能 (/switch {input})?", True):
-                switch_items.append({"label": "🔄 切換 Agent", "command": "/switch {input}", "prompt": "請輸入要切換的 Agent 名稱:"})
-            
-            if prompt_bool("是否為目前已建立的 Agent 加入專屬切換快捷鍵?", True):
-                agents = CONFIG.get("agents", [])
-                for agent in agents:
-                    name = agent.get("name")
-                    if name:
-                        switch_items.append({"label": f"🐙 喚醒 {name}", "command": f"/switch {name}"})
-            
-            if switch_items:
-                append_to_menu(switch_items)
-                
-            action_items = []
-            if prompt_bool("是否加入狀態檢查與擷取修復功能 (/capture, /inspect, /fix, /interrupt)?", True):
-                action_items.append({"label": "📸 狀態擷取", "command": "/capture {input}", "prompt": "請輸入要擷取狀態的 Agent 名稱:"})
-                action_items.append({"label": "🔍 健檢", "command": "/inspect {input}", "prompt": "請輸入要檢查的 Agent 名稱:"})
-                action_items.append({"label": "🚑 修復", "command": "/fix {input}", "prompt": "請輸入要修復的 Agent 名稱:"})
-                action_items.append({"label": "🛑 中斷", "command": "/interrupt"})
-                append_to_menu(action_items)
-                
-            sys_items = []
-            if prompt_bool("是否加入系統營運與控制功能 (/awake_list, /help, /status)?", True):
-                sys_items.append({"label": "⏰ 喚醒任務", "command": "/awake_list"})
-                sys_items.append({"label": "📖 說明書", "command": "/help"})
-                sys_items.append({"label": "📊 系統狀態", "command": "/status"})
-                append_to_menu(sys_items)
-                
-            avatar_items = []
-            if prompt_bool("是否加入視覺形象建構功能 (/avatar_renew)?", True):
-                avatar_items.append({"label": "🎭 重塑形象", "command": "/avatar_renew {input}", "prompt": "請描述您期望的 Agent 視覺形象與性格特徵\n（也可輸入 list 查看歷史備份，或 restore <編號> 還原舊形象）:"})
-                append_to_menu(avatar_items)
-
-            if prompt_bool("是否加入餵食與玩耍功能 (/feed, /play)?", True):
-                import feed, play
-                append_to_menu([
-                    {"label": "🍮 餵食", "command": "/feed {input}", "prompt": f"想餵奧可托吃什麼？請輸入編號：{feed.menu_text()}"},
-                    {"label": "🎈 玩耍", "command": "/play {input}", "prompt": f"想和奧可托玩什麼？請輸入編號：{play.menu_text()}"},
-                ])
-                
             print("✅ 內建功能鍵已自動置底生成！")
             
         elif choice == 'e':
