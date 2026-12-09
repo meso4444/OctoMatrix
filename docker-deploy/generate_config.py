@@ -89,6 +89,13 @@ def generate_docker_compose(instance, user, script_dir, router_port=12210):
         }
     }
 
+def _default_menu(agents):
+    """Built-in function buttons (Wake Up, Help, Awake Tasks, Octo Status, Reshape Avatar, Feed, Play, plus a switch button for each Agent), the same as the default answers of config_wizard's "auto-generate built-in menu items"."""
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # project root: builtin_menu.py, feed.py, play.py
+    from builtin_menu import build_builtin_menu
+    return build_builtin_menu(agents, {"switch_generic": True, "debug_buttons": True})
+
+
 def generate_config(instance, data, telegram_gateway_port=11440, router_port=12210):
     """Generates the instance configuration yaml (full structure)"""
     agents = []
@@ -133,7 +140,7 @@ def generate_config(instance, data, telegram_gateway_port=11440, router_port=122
         "tmux": {
             "session_name": f"ai_{instance}"
         },
-        "menu": []
+        "menu": _default_menu(agents)
     }
 
 if __name__ == "__main__":

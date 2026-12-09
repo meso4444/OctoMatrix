@@ -29,6 +29,8 @@ import subprocess
 import time
 import requests
 import uuid
+import re
+import secrets
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, asdict
@@ -69,6 +71,44 @@ AGENT_HOME_BASE = os.path.join(script_dir, 'agent_home')
 
 # Temporary Avatar update Token, format: { agent_name: {"token": "...", "expires_at": datetime} }
 avatar_tokens = {}
+
+# "Resume ticket" for the staged upload of the feed/play assets: issued after stage one (base + expressions) is uploaded successfully with the Token; the background process uses it to upload the webm files under
+# food/ and toy/ in batches; its permission is narrower than the Token's, its validity is extended on a rolling basis after each successful batch, and it expires with the last batch (final) or when a limit is exceeded.
+# Format: { agent_name: {"ticket": "...", "expires_at": datetime, "max_expires_at": datetime, "batches": int, "notified": set} }
+avatar_stage_tickets = {}
+avatar_stage_lock = threading.Lock()
+STAGE_TICKET_ROLLING = timedelta(minutes=10)    # after each successful batch the validity is extended to "now + 10 minutes"
+STAGE_TICKET_MAX_AGE = timedelta(minutes=60)    # absolute upper limit
+STAGE_MAX_BATCHES = 40                          # one round expects 16 batches (feed 8 + play 8), leaving room for retries
+STAGE_MAX_BATCH_FILES = 8                       # one batch expects 4 files
+STAGE_MAX_FILE_BYTES = 2 * 1024 * 1024
+STAGE_MAX_BATCH_BYTES = 8 * 1024 * 1024
+STAGE_FILE_RE = re.compile(r'^(food|toy)/[A-Za-z0-9_\-]+\.webm$')
+AVATAR_ABORT_FLAG = '.avatar_abort'             # abort-reshape flag (placed under agent_home); the background generator terminates itself and deletes the flag when it sees it
+
+
+def _issue_stage_ticket(agent_name):
+    now = datetime.now()
+    ticket = secrets.token_urlsafe(24)
+    # The abort flag the router wrote when the previous round was aborted: the generator runs under the Agent account and cannot delete a file owned by the router account in the sticky agent_home,
+    # so a leftover flag would make the watchdog kill the new round's stage two as soon as it starts. Only the flag's owner (the router) can delete it, so it is cleared when a new ticket is issued (before stage two starts).
+    try:
+        os.remove(os.path.join(AGENT_HOME_BASE, agent_name, AVATAR_ABORT_FLAG))
+    except OSError:
+        pass
+    with avatar_stage_lock:
+        avatar_stage_tickets[agent_name] = {
+            "ticket": ticket, "expires_at": now + STAGE_TICKET_ROLLING, "max_expires_at": now + STAGE_TICKET_MAX_AGE,
+            "batches": 0, "notified": set(),
+        }
+    return ticket
+
+
+def _stage_generating(agent_name):
+    """Whether the Agent has a valid resume ticket (the assets are being generated in the background)."""
+    with avatar_stage_lock:
+        st = avatar_stage_tickets.get(agent_name)
+        return bool(st) and datetime.now() <= st["expires_at"] and datetime.now() <= st["max_expires_at"]
 
 # Solidify port information
 try:
@@ -349,14 +389,21 @@ class CommandHandler:
                 self.notifier.notify(msg.source, 'custom', {'content': f'🔄 Sent full specification rebuild command to <b>[{t_agent}]</b>'})
             return True
         elif is_cmd(cmd_content, '/avatar_renew'):
+            parts = content.split(' ', 1)
+            requirement = parts[1].strip() if len(parts) > 1 else "No specific requirement"
+            req_lower = requirement.lower()
+            import config
+            if req_lower == 'abort':  # abort is not subject to the cooldown or the "generating" restriction
+                self._abort_avatar_renew(msg, target_agent)
+                return True
             if not check_cooldown(target_agent, 'avatar_renew'):
                 self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> Operation cooling down, please try again later.'})
                 return True
-            parts = content.split(' ', 1)
-            requirement = parts[1].strip() if len(parts) > 1 else "No specific requirement"
-            
+
             # [Command Intercept] Check if it is a history management command
-            req_lower = requirement.lower()
+            if req_lower != 'list' and _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
+                return True
             if req_lower == 'list':
                 self._list_avatar_backups(msg, target_agent)
                 return True
@@ -366,11 +413,13 @@ class CommandHandler:
                 self._restore_avatar_backup(msg, target_agent, restore_target)
                 return True
                 
-            # Generate Token expiring in 5 minutes
+            if self._reject_if_blocked(msg, target_agent):
+                return True
+            # Generate Token expiring in 15 minutes (a full set takes about 7-9 minutes on a slow machine; it is only verified at upload time)
             token = str(uuid.uuid4())
             avatar_tokens[target_agent] = {
                 "token": token,
-                "expires_at": datetime.now() + timedelta(minutes=5)
+                "expires_at": datetime.now() + timedelta(minutes=15)
             }
             
             import config
@@ -383,6 +432,10 @@ class CommandHandler:
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', 'Enter'], check=False)
             self.notifier.notify(msg.source, 'custom', {'content': f'🎨 Assigned <b>[{target_agent}]</b> to update Avatar...'})
             return True
+        elif is_cmd(cmd_content, '/feed'):
+            return self._handle_feed(msg, target_agent, content)
+        elif is_cmd(cmd_content, '/play'):
+            return self._handle_play(msg, target_agent, content)
         elif is_cmd(cmd_content, '/inspect'):
             parts = content.split()
             if len(parts) > 1:
@@ -651,6 +704,119 @@ Message from {MATRIX_USERNAME}:
         else:
             self.notifier.notify(msg.source, 'custom', {'content': "🎮 Please send <code>/help</code> to see available commands."})
 
+    def _agent_blocked(self, msg, target_agent):
+        """The agent cannot respond during GHOST rotation / repair; commands that do not go through the pending gate (feed, play) use this to check and reply."""
+        if msg.source in ['reaper', 'system_flush']:
+            return False
+        cyber_dir = os.path.join(AGENT_HOME_BASE, target_agent, 'octo_cyberbrain')
+        return (os.path.exists(os.path.join(cyber_dir, '.rotation_flag'))
+                or os.path.exists(os.path.join(cyber_dir, '.fix_flag')))
+
+    def _reject_if_blocked(self, msg, target_agent):
+        if not self._agent_blocked(msg, target_agent):
+            return False
+        if msg.source not in ['awake', 'reaper_idle']:
+            self.notifier.notify(msg.source, 'custom', {'content': f'🐚 <b>{target_agent}</b> is waking the deep-sea echoes, listening quietly...'})
+            agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+            sleepy_webm = os.path.join(agent_dir, 'avatar/emojis/sleepy.webm')
+            sleepy_png = os.path.join(agent_dir, 'avatar/emojis/sleepy.png')
+            sleepy_path = sleepy_webm if os.path.exists(sleepy_webm) else sleepy_png
+            if os.path.exists(sleepy_path):
+                self.notifier.notify_file(msg.source, sleepy_path, file_type='sticker')
+        return True
+
+    def _handle_feed(self, msg, target_agent, content):
+        """Feed: validate the number -> count (avatar_state/) -> if it passes, send the item sticker to the user first -> then the normal injection SOP. (Independent of play)"""
+        import config
+        import feed
+        if self._reject_if_blocked(msg, target_agent):
+            return True
+        parts = content.split(None, 1)
+        item = feed.get_item(parts[1] if len(parts) > 1 else '')
+        if item is None:
+            self.notifier.notify(msg.source, 'custom', {'content': f'Please enter the number of the item to feed: {feed.menu_text()}'})
+            return True
+        item_id, item_name = item
+        agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+        item_webm = os.path.join(agent_dir, feed.item_sticker_rel(item_id))
+        if not os.path.exists(item_webm):
+            if _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_STAGE_GENERATING.format(agent=target_agent)})
+                return True
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> has no feeding assets ready yet; please run <code>/avatar_renew</code> first to regenerate the avatar.'})
+            return True
+        if not self.injector.check_session(target_agent):
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ The window of <b>{target_agent}</b> does not exist right now, please try again later.'})
+            return True
+        status, count = feed.try_count(
+            agent_dir, config.FEED_DAILY_LIMIT, config.FEED_COOLDOWN_SEC, config.FEED_COOLDOWN_COUNTS)
+        overlay_rel = None
+        if status == 'ok':
+            self.notifier.notify_file(msg.source, item_webm, file_type='sticker')
+            overlay_rel = feed.pick_overlay_rel(agent_dir, item_id)
+        prompt = config.get_feed_prompt(status, count, item_name, overlay_rel, config.FEED_DAILY_LIMIT)
+        self.injector.inject(prompt, target_agent)
+        _reply_watch_on_inject(target_agent, msg.source)
+        return True
+
+    def _handle_play(self, msg, target_agent, content):
+        """Play: validate the number -> count (avatar_state/) -> if it passes, send the item sticker to the user first -> then the normal injection SOP. (Independent of feeding)"""
+        import config
+        import play
+        if self._reject_if_blocked(msg, target_agent):
+            return True
+        parts = content.split(None, 1)
+        item = play.get_item(parts[1] if len(parts) > 1 else '')
+        if item is None:
+            self.notifier.notify(msg.source, 'custom', {'content': f'Please enter the number of the item to play with: {play.menu_text()}'})
+            return True
+        item_id, item_name = item
+        agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
+        item_webm = os.path.join(agent_dir, play.item_sticker_rel(item_id))
+        if not os.path.exists(item_webm):
+            if _stage_generating(target_agent):
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_STAGE_GENERATING.format(agent=target_agent)})
+                return True
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ <b>{target_agent}</b> has no play assets ready yet; please run <code>/avatar_renew</code> first to regenerate the avatar.'})
+            return True
+        if not self.injector.check_session(target_agent):
+            self.notifier.notify(msg.source, 'custom', {'content': f'⚠️ The window of <b>{target_agent}</b> does not exist right now, please try again later.'})
+            return True
+        status, count = play.try_count(
+            agent_dir, config.PLAY_DAILY_LIMIT, config.PLAY_COOLDOWN_SEC, config.PLAY_COOLDOWN_COUNTS)
+        overlay_rel = None
+        if status == 'ok':
+            self.notifier.notify_file(msg.source, item_webm, file_type='sticker')
+            overlay_rel = play.pick_overlay_rel(agent_dir, item_id)
+        prompt = config.get_play_prompt(status, count, item_name, overlay_rel, config.PLAY_DAILY_LIMIT)
+        self.injector.inject(prompt, target_agent)
+        _reply_watch_on_inject(target_agent, msg.source)
+        return True
+
+    def _abort_avatar_renew(self, msg, target_agent):
+        """Abort the reshape in progress: invalidate the Token and the resume ticket; if stage two has been entered (a ticket exists), tell the background process to terminate itself and restore the latest backup as a whole.
+        If there is only a Token (the Agent has not uploaded yet), the old avatar was never touched and is not restored."""
+        import glob
+        import config
+        COMMAND_COOLDOWNS.pop(f"{target_agent}_avatar_renew", None)  # the reshape attempt that was just blocked has taken up the cooldown; after an abort it must be possible to start over right away
+        with avatar_stage_lock:
+            had_ticket = avatar_stage_tickets.pop(target_agent, None) is not None
+        had_token = avatar_tokens.pop(target_agent, None) is not None
+        if not had_ticket and not had_token:
+            self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORT_NONE.format(agent=target_agent)})
+            return
+        if had_ticket:
+            try:
+                with open(os.path.join(AGENT_HOME_BASE, target_agent, AVATAR_ABORT_FLAG), 'w') as f:
+                    f.write(datetime.now().isoformat())
+            except OSError as e:
+                logger.warning(f"⚠️ [Router] Cannot write the abort flag; the background process will end by itself after its next batch upload is rejected: {e}")
+            avatar_dir = os.path.join(AGENT_HOME_BASE, target_agent, "avatar")
+            if glob.glob(os.path.join(avatar_dir, "history_*.zip")):
+                self._restore_avatar_backup(msg, target_agent, '1', for_abort=True)
+                return
+        self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORTED_NO_RESTORE.format(agent=target_agent)})
+
     def _list_avatar_backups(self, msg, target_agent):
         import glob
         import zipfile
@@ -715,7 +881,7 @@ Message from {MATRIX_USERNAME}:
                     except:
                         pass
 
-    def _restore_avatar_backup(self, msg, target_agent, restore_target):
+    def _restore_avatar_backup(self, msg, target_agent, restore_target, for_abort=False):
         import glob
         import zipfile
         if not restore_target:
@@ -750,7 +916,7 @@ Message from {MATRIX_USERNAME}:
         try:
             base_png_file = os.path.join(avatar_dir, "base.png")
             base_webm_file = os.path.join(avatar_dir, "base.webm")
-            if os.path.exists(base_png_file) or os.path.exists(base_webm_file):
+            if not for_abort and (os.path.exists(base_png_file) or os.path.exists(base_webm_file)):  # on abort the current state is half-done, so do not back it up
                 timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                 current_backup = os.path.join(avatar_dir, f"history_{timestamp_str}.zip")
                 
@@ -791,7 +957,11 @@ Message from {MATRIX_USERNAME}:
                 oldest = history_zips.pop(0)
                 os.remove(oldest)
                 
-            self.notifier.notify(msg.source, 'custom', {'content': f'✅ <b>[{target_agent}]</b> Avatar has been successfully restored from <code>{os.path.basename(target_zip)}</code>!'})
+            if for_abort:
+                import config
+                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_ABORTED.format(agent=target_agent)})
+            else:
+                self.notifier.notify(msg.source, 'custom', {'content': f'✅ <b>[{target_agent}]</b> Avatar has been successfully restored from <code>{os.path.basename(target_zip)}</code>!'})
             
         except Exception as e:
             logger.error(f"❌ [Router] Failed to restore avatar: {e}")
@@ -1094,14 +1264,135 @@ def update_avatar():
                 if not target_path.startswith(os.path.abspath(avatar_dir)):
                     logger.warning(f"⚠️ [Router] Potential Zip Slip attack detected. Refusing to extract entry: {member}")
                     return jsonify({"status": "failed", "error": "Invalid zip entry path"}), 400
+            # Stage one (only base + expressions): the old avatar's feed/play assets no longer match the new look, so clear them first (the old version was backed up above);
+            # stage two rebuilds them in batches with the resume ticket; an old-version generator (whose zip still contains food/ and toy/) is unpacked as a whole as before and gets no ticket.
+            import shutil
+            import feed
+            has_item_assets = any(m.startswith(('food/', 'toy/')) for m in z.namelist())
+            if not has_item_assets:
+                for layout in feed.octo_items.LAYOUT.values():
+                    item_dir = os.path.join(avatar_dir, layout['dir'])
+                    if os.path.isdir(item_dir):  # only clear the contents and keep the directory itself (owner and permissions set when setup_agent_env created it)
+                        for name in os.listdir(item_dir):
+                            path = os.path.join(item_dir, name)
+                            try:
+                                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+                            except OSError:
+                                pass
             z.extractall(avatar_dir)
-            
+
         logger.info(f"✅ [Router] Agent '{agent_name}' Avatar archive unpacked and written successfully.")
-        return jsonify({"status": "success"}), 200
+        if has_item_assets:
+            with avatar_stage_lock:
+                avatar_stage_tickets.pop(agent_name, None)
+            return jsonify({"status": "success"}), 200
+        stage_ticket = _issue_stage_ticket(agent_name)  # this also invalidates the Agent's unfinished ticket from the previous round
+        return jsonify({"status": "success", "stage_ticket": stage_ticket}), 200
         
     except Exception as e:
         logger.error(f"❌ [Router] Exception occurred during Avatar update: {e}")
         return jsonify({"status": "failed", "error": str(e)}), 500
+
+
+def _notify_primary(text, agent_name=None):
+    """A background thread (not inside the handling flow of some user message) proactively notifies the user: send to the platform of the last conversation (.last_source),
+    and if it cannot be found or that platform is not enabled, fall back to an enabled channel (Telegram first, then Octo App)."""
+    platform = None
+    try:
+        with open(os.path.join(script_dir, '.last_source'), 'r') as f:
+            platform = json.load(f).get('platform')
+    except Exception:
+        pass
+    if not platform or not _platform_enabled(platform):
+        platform = _default_platform()
+    ctx = {'content': text}
+    if platform == 'octo_app' and agent_name:
+        ctx['_platform_kwargs'] = {'agent': agent_name}
+    return notifier.notify(platform, 'custom', ctx)
+
+
+def _stage_notify_completed(agent_name, st, avatar_dir):
+    """Once ALL standalone item files of feed/play each exist and this round has not been notified yet, the router sends a system message directly to the user (not via the Agent).
+    For the same item the overlay files are written first and the standalone file last, so the standalone file existing means the item is complete."""
+    import config
+    import feed
+    for kind in ('feed', 'play'):
+        if kind in st["notified"]:
+            continue
+        if all(os.path.exists(os.path.join(avatar_dir, feed.octo_items.item_rel(kind, i))) for i in feed.octo_items.IDS[kind]):
+            st["notified"].add(kind)
+            _notify_primary(config.AVATAR_STAGE_READY[kind].format(agent=agent_name), agent_name)
+
+
+@app.route('/api/internal/avatar/stage', methods=['POST'])
+def stage_avatar():
+    """Stage two: the background generator uploads the feed/play assets in batches with the resume ticket (only webm files under food/ and toy/ are allowed)."""
+    import io
+    import zipfile
+    import feed
+    try:
+        agent_name = request.form.get('agent_name', '')
+        ticket = request.form.get('ticket', '')
+        final = request.form.get('final') == '1'
+        archive = request.files.get('archive')
+        if not agent_name or not ticket or not archive:
+            return jsonify({"status": "failed", "error": "Missing agent_name, ticket or archive"}), 400
+
+        with avatar_stage_lock:
+            st = avatar_stage_tickets.get(agent_name)
+            now = datetime.now()
+            if not st or not secrets.compare_digest(st["ticket"], ticket):
+                return jsonify({"status": "failed", "error": "Unauthorized: invalid ticket"}), 401
+            if now > st["expires_at"] or now > st["max_expires_at"]:
+                del avatar_stage_tickets[agent_name]
+                return jsonify({"status": "failed", "error": "Unauthorized: ticket expired"}), 401
+            if st["batches"] >= STAGE_MAX_BATCHES:
+                del avatar_stage_tickets[agent_name]
+                return jsonify({"status": "failed", "error": "Too many batches"}), 403
+
+        raw = archive.read(STAGE_MAX_BATCH_BYTES + 1)
+        if len(raw) > STAGE_MAX_BATCH_BYTES:
+            return jsonify({"status": "failed", "error": "Batch too large"}), 400
+        avatar_dir = os.path.join(AGENT_HOME_BASE, agent_name, "avatar")
+        alone_files = {feed.octo_items.item_rel(k, i) for k, ids in feed.octo_items.IDS.items() for i in ids}
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            infos = [i for i in z.infolist() if not i.is_dir()]
+            if not infos or len(infos) > STAGE_MAX_BATCH_FILES:
+                return jsonify({"status": "failed", "error": "Invalid batch file count"}), 400
+            for i in infos:
+                if not STAGE_FILE_RE.match(i.filename) or i.file_size > STAGE_MAX_FILE_BYTES:
+                    return jsonify({"status": "failed", "error": f"Invalid batch entry: {i.filename}"}), 400
+            blobs = []
+            for i in infos:
+                with z.open(i) as f:
+                    data = f.read(STAGE_MAX_FILE_BYTES + 1)
+                if len(data) > STAGE_MAX_FILE_BYTES:
+                    return jsonify({"status": "failed", "error": f"Entry too large: {i.filename}"}), 400
+                blobs.append((i.filename, data))
+        # Verifying the ticket, writing the files and counting are all done under the same lock: when an abort / a new reshape round cancels the ticket, no batch lands after that
+        with avatar_stage_lock:
+            st = avatar_stage_tickets.get(agent_name)
+            if not st or not secrets.compare_digest(st["ticket"], ticket):
+                return jsonify({"status": "failed", "error": "Unauthorized: invalid ticket"}), 401
+            # Overlay files are written first and standalone files last; each file is written to a temp file first and then atomically replaced
+            for rel, data in sorted(blobs, key=lambda b: b[0] in alone_files):
+                dest = os.path.join(avatar_dir, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                tmp = os.path.join(os.path.dirname(dest), f".{os.path.basename(dest)}.tmp")
+                with open(tmp, 'wb') as f:
+                    f.write(data)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, dest)
+            st["batches"] += 1
+            st["expires_at"] = datetime.now() + STAGE_TICKET_ROLLING
+            _stage_notify_completed(agent_name, st, avatar_dir)
+            if final:
+                del avatar_stage_tickets[agent_name]
+        return jsonify({"status": "success"}), 200
+    except Exception as e:
+        logger.error(f"❌ [Router] Exception during the staged asset upload: {e}")
+        return jsonify({"status": "failed", "error": str(e)}), 500
+
 
 def _platform_enabled(platform):
     import config

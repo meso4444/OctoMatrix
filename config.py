@@ -165,6 +165,19 @@ CYBERBRAIN_INACTIVITY_CHECK_HOURS = int(_octo_config.get("inactivity_check_hours
 CYBERBRAIN_DND_RANGE = str(_octo_config.get("dnd_range", "2200-0700"))
 
 # ==========================================
+# Feeding (feed) and playing (play): two independent features, each with its own parameters; all optional, defaults are used when not given
+# ==========================================
+_feed_config = _config.get("feed", {}) or {}
+FEED_DAILY_LIMIT = int(_feed_config.get("daily_limit", 9))           # daily limit
+FEED_COOLDOWN_SEC = int(_feed_config.get("cooldown_sec", 3600))      # cooldown in seconds
+FEED_COOLDOWN_COUNTS = [int(x) for x in _feed_config.get("cooldown_counts", [3, 6])]  # after how many completed times a cooldown is needed
+
+_play_config = _config.get("play", {}) or {}
+PLAY_DAILY_LIMIT = int(_play_config.get("daily_limit", 9))           # daily limit
+PLAY_COOLDOWN_SEC = int(_play_config.get("cooldown_sec", 3600))      # cooldown in seconds
+PLAY_COOLDOWN_COUNTS = [int(x) for x in _play_config.get("cooldown_counts", [3, 6])]  # after how many completed times a cooldown is needed
+
+# ==========================================
 # Message Template Loading (new)
 # ==========================================
 MESSAGE_TEMPLATES_PATH = os.path.join(BASE_DIR, "message_templates.yaml")
@@ -273,14 +286,25 @@ Message from {MATRIX_USERNAME}:
 I would like to update my Avatar appearance. Specific requirements are as follows:
 {{requirement}}
 
-Authorization Token for this task, valid for 5 minutes: {{token}}
+Authorization Token for this task, valid for 15 minutes: {{token}}
 
 Execution Rules:
 1. First compare the requirements against the capabilities currently supported by AGENT_AVATAR_GUIDE.md / octo_generator.py. If the requirements are unsupported (e.g., realistic human photos, gore, or gear not available in the generator), politely explain (while maintaining your character personality) that it cannot be supported, and proactively suggest 1-2 similar alternatives that the system does support. Do NOT execute any generation commands until the user agrees to an alternative.
 2. If the requirements are compliant, you can ONLY and MUST use the native `toolbox/octo_generator.py` to generate; using any other script, writing a new Python/Shell script to generate, or copying, modifying, or overwriting `octo_generator.py` in any way is STRICTLY PROHIBITED. When calling the script, refer to the command examples in `knowledge/AGENT_AVATAR_GUIDE.md` to set the parameters, and make sure to include the Authorization Token above.
-3. Once generation and automatic upload are complete, report the appearance update result to {MATRIX_USERNAME}, and present the newly generated emoji sticker.
+3. Once the command outputs "Expressions updated and synced successfully" (at that point the avatar and all expressions have been uploaded), report the appearance update result to {MATRIX_USERNAME}, and present the newly generated emoji sticker. The feed/play assets are finished automatically by the generator in the background, and the system will notify the user directly when they are done; you do not need to wait, and do not run the generation command again.
 
 {SYS_PREFIX} Please strictly follow the rules above to reply."""
+
+# System messages that the router sends directly to the user (not via the Agent) while the feed/play assets are being generated in batches and when they are done
+AVATAR_STAGE_READY = {
+    'feed': '🎉 <b>{agent}</b>\'s feeding assets are ready, you can feed with /feed or the button now',
+    'play': '🎉 <b>{agent}</b>\'s play assets are ready, you can play with /play or the button now',
+}
+AVATAR_STAGE_GENERATING = '⏳ <b>{agent}</b>\'s assets are still slowly being generated in the deep sea, please wait a moment'
+AVATAR_RENEW_GENERATING = '⏳ <b>{agent}</b>\'s new look is still taking shape in the deep sea; if you want to start over right away, press the reshape avatar button again and enter abort'
+AVATAR_RENEW_ABORTED = '🛑 <b>{agent}</b>\'s reshape was cancelled and the avatar has been switched back to the original; you can generate again now'
+AVATAR_RENEW_ABORTED_NO_RESTORE = '🛑 <b>{agent}</b>\'s reshape was cancelled; you can generate again now'
+AVATAR_RENEW_ABORT_NONE = 'ℹ️ <b>{agent}</b> has no reshape in progress'
 
 USER_MESSAGE_SOP = f"""{SYS_PREFIX}
 Execute the following [SOP]: (Conversation principle: {CONVERSATION_PRINCIPLE})
@@ -314,7 +338,10 @@ def get_help_text(CURRENT_AGENT):
     help_text += "• <code>/sys_refresh</code>: Check and update the Agent's system protocol and specification.\n"
     help_text += "• <code>/avatar_renew {requirements}</code>: Redefine and reconstruct the Agent's visual avatar and persona.\n"
     help_text += "• <code>/avatar_renew list</code>: View the Avatar backup history list (with preview images).\n"
-    help_text += "• <code>/avatar_renew restore {backup_id|filename}</code>: Restore to a specific historical version.\n\n"
+    help_text += "• <code>/avatar_renew restore {backup_id|filename}</code>: Restore to a specific historical version.\n"
+    help_text += "• <code>/avatar_renew abort</code>: Abort the reshape in progress and restore the latest backup.\n"
+    help_text += "• <code>/feed {number}</code>: Feed the Octo (daily count and cooldown limits apply).\n"
+    help_text += "• <code>/play {number}</code>: Play with the Octo (daily count and cooldown limits apply).\n\n"
     help_text += "<b>⏰ Automated Wake-up</b>\n"
     help_text += "• Ask the Agent directly to \"create a wake-up task\" to establish a scheduled wake-up task. You can view the full task list via <code>/awake_list</code>.\n\n"
     help_text += "───────────────────────────────\n"
@@ -339,3 +366,62 @@ Message from {source_agent}:
 {message}
 
 {SYS_PREFIX} Please strictly follow the [SOP] above to reply."""
+
+# Injected prompts for feed/play interactions (lightweight, they do not go through the normal task SOP)
+INTERACTION_REPLY_LIMIT = 200   # character limit of the text reply for an ordinary interaction
+
+_INTERACTION_TEXT = {
+    'feed': {
+        'tag': 'Feeding interaction', 'act': 'feeding', 'sticker_label': 'eating {item}',
+        'ok': '{u} just fed you {item}; this is feeding number {count} today.',
+        'feel': 'Express in your own personality how it felt to eat {item}, and sincerely thank {u}',
+        'last': 'This is the last time today: in the same text message, say that you are full for today and ask {u} to come back tomorrow.',
+        'cooldown': '{u} wanted to feed you, but you just ate and are not hungry yet.',
+        'cooldown_ask': 'In your own personality, gently ask {u} to come back later',
+        'full': '{u} wanted to feed you, but you are already full for today.',
+        'full_ask': 'In your own personality, gently ask {u} to come back tomorrow',
+    },
+    'play': {
+        'tag': 'Play interaction', 'act': 'playing', 'sticker_label': 'playing with {item}',
+        'ok': '{u} just played {item} with you; this is play number {count} today.',
+        'feel': 'Express in your own personality how it felt to play with {item}, and sincerely thank {u}',
+        'last': 'This is the last time today: in the same text message, say that you have played to your heart\'s content today and ask {u} to come back tomorrow.',
+        'cooldown': '{u} wanted to play with you, but you just played and need a rest.',
+        'cooldown_ask': 'In your own personality, gently ask {u} to play together again later',
+        'full': '{u} wanted to play with you, but you are tired out from playing today.',
+        'full_ask': 'In your own personality, gently ask {u} to play together again tomorrow',
+    },
+}
+
+
+def _interaction_prompt(kind, status, count, item_name, overlay_rel, daily_limit):
+    t = _INTERACTION_TEXT[kind]
+    u = MATRIX_USERNAME
+    mood_sticker = "python3 toolbox/matrix_notifier.py --file sticker avatar/emojis/{mood}.webm to send a sticker matching the current mood"
+    if status == 'ok':
+        sticker = (f"python3 toolbox/matrix_notifier.py --file sticker {overlay_rel} to send this \"{t['sticker_label'].format(item=item_name)}\" sticker"
+                   if overlay_rel else mood_sticker)
+        text = (f"[{t['tag']}] {t['ok'].format(u=u, item=item_name, count=count)}\n"
+                f"Please execute in order:\n1. {sticker}\n"
+                f"2. python3 toolbox/matrix_notifier.py '{{{t['feel'].format(u=u, item=item_name)}}}'\n"
+                f"Keep the text reply within {INTERACTION_REPLY_LIMIT} characters; no other task steps are needed.")
+        if count >= daily_limit:
+            text += f"\n{t['last'].format(u=u)}"
+        return text
+    head, ask = (t['cooldown'], t['cooldown_ask']) if status == 'cooldown' else (t['full'], t['full_ask'])
+    return (f"[{t['tag']}] {head.format(u=u)}\n"
+            f"Please execute in order:\n1. {mood_sticker}\n"
+            f"2. python3 toolbox/matrix_notifier.py '{{{ask.format(u=u)}}}'\n"
+            f"Keep the text reply within {INTERACTION_REPLY_LIMIT} characters. This time is not counted, and no other task steps are needed.")
+
+def get_feed_prompt(status, count, item_name, overlay_rel=None, daily_limit=9):
+    """Lightweight prompt injected into the current Agent when feeding the Octo (independent of play).
+    status: 'ok' | 'cooldown' | 'full'; count: today's count after this time (ok) or the current one (rejected);
+    overlay_rel: when ok, the relative path of the randomly picked "item overlay emoji" sticker (replaces the mood sticker)."""
+    return _interaction_prompt('feed', status, count, item_name, overlay_rel, daily_limit)
+
+def get_play_prompt(status, count, item_name, overlay_rel=None, daily_limit=9):
+    """Lightweight prompt injected into the current Agent when playing with the Octo (independent of feeding).
+    status: 'ok' | 'cooldown' | 'full'; count: today's count after this time (ok) or the current one (rejected);
+    overlay_rel: when ok, the relative path of the randomly picked "item overlay emoji" sticker (replaces the mood sticker)."""
+    return _interaction_prompt('play', status, count, item_name, overlay_rel, daily_limit)

@@ -16,6 +16,7 @@ import sys
 import os
 import platform
 import yaml
+from builtin_menu import build_builtin_menu
 import shutil
 try:
     import readline
@@ -541,52 +542,18 @@ def manage_menu():
             
         elif choice == 'g':
             print("\nStarting auto-generation of built-in menu items...")
-            
-            def append_to_menu(items):
-                current_row = []
-                for item in items:
-                    current_row.append(item)
-                    if len(current_row) == 4:
-                        CONFIG["menu"].append(current_row)
-                        current_row = []
-                if current_row:
-                    CONFIG["menu"].append(current_row)
 
-            switch_items = []
-            if prompt_bool("Add parameterized switch function (/switch {input})?", True):
-                switch_items.append({"label": "🔄 Switch Agent", "command": "/switch {input}", "prompt": "Enter Agent name to switch to:"})
-            
-            if prompt_bool("Add dedicated switch shortcuts for currently configured Agents?", True):
-                agents = CONFIG.get("agents", [])
-                for agent in agents:
-                    name = agent.get("name")
-                    if name:
-                        switch_items.append({"label": f"🐙 Wake {name}", "command": f"/switch {name}"})
-            
-            if switch_items:
-                append_to_menu(switch_items)
-                
-            action_items = []
-            if prompt_bool("Add status check and capture/fix functions (/capture, /inspect, /fix, /interrupt)?", True):
-                action_items.append({"label": "📸 Capture Status", "command": "/capture {input}", "prompt": "Enter Agent name to capture:"})
-                action_items.append({"label": "🔍 Health Check", "command": "/inspect {input}", "prompt": "Enter Agent name to inspect:"})
-                action_items.append({"label": "🚑 Fix", "command": "/fix {input}", "prompt": "Enter Agent name to fix:"})
-                action_items.append({"label": "🛑 Interrupt", "command": "/interrupt"})
-                append_to_menu(action_items)
-                
-            sys_items = []
-            if prompt_bool("Add system operation and control functions (/awake_list, /help, /status)?", True):
-                sys_items.append({"label": "⏰ Awake Tasks", "command": "/awake_list"})
-                sys_items.append({"label": "📖 User Manual", "command": "/help"})
-                sys_items.append({"label": "📊 System Status", "command": "/status"})
-                append_to_menu(sys_items)
+            opts = {
+                "switch_generic": prompt_bool("Add parameterized switch function (/switch {input})?", True),
+                "agent_action_buttons": prompt_bool("Add dedicated switch shortcuts for currently configured Agents?", True),
+                "system_buttons": prompt_bool("Add system operation and control functions (Wake Up /fix, Help /help, Awake Tasks /awake_list, Octo Status /status)?", True),
+                "avatar_renew_button": prompt_bool("Add visual avatar reconstruction function (/avatar_renew)?", True),
+                "feed_play_buttons": prompt_bool("Add feed and play functions (/feed, /play)?", True),
+                "debug_buttons": prompt_bool("Add advanced debugging functions (/capture, /inspect, /interrupt; core does not have these three)?", True),
+            }
+            CONFIG["menu"].extend(build_builtin_menu(CONFIG.get("agents", []), opts))
 
-            avatar_items = []
-            if prompt_bool("Add visual avatar reconstruction function (/avatar_renew)?", True):
-                avatar_items.append({"label": "🎭 Renew Avatar", "command": "/avatar_renew {input}", "prompt": "Please describe the desired visual avatar and persona traits\n(You may also type list to view backup history, or restore <index> to restore a previous avatar):"})
-                append_to_menu(avatar_items)
-
-            print("✅ Built-in menu items have been auto-generated!")            
+            print("✅ Built-in menu items have been auto-generated!")
         elif choice == 'e':
             r_idx = input("Enter Row number: ").strip()
             i_idx = input("Enter Button number in that row: ").strip()

@@ -30,17 +30,668 @@ CLI (mirrors v1 exactly):
 import os, sys, io, re, zipfile, argparse, requests
 
 
-import math, subprocess, shutil
+import math, subprocess, shutil, random, time
 from PIL import Image, ImageDraw
+
+# ─── Phase 4: Cat / Devil shape library (merged from octo_generator_cat_series.py /
+# octo_generator_devil_series.py, merged directly into this file on 2026-07-20 at Kenzan's
+# instruction instead of a separate octo_generator_pro.py) ─────────────────────────────
+#
+# When shape != 'default' the headgear field becomes a shape-style key (the original
+# scripts' encoding is kept as is, not redesigned), and the original scripts' "headgear
+# style -> force-override body_rgb" binding logic is kept (Kenzan warned that this binding
+# is easy to drop during a merge: if only the ear/horn drawing is moved and this part is
+# left out, the skin colour no longer matches the style).
+
+CAT_STARRY_STYLES = ['cat_starry_midnight', 'cat_starry_twilight', 'cat_starry_nebula',
+                      'cat_starry_ocean', 'cat_starry_aurora']
+
+CAT_BODY_COLOR_MAP = {
+    'white': (240, 240, 240), 'black': (60, 60, 60), 'pink': (255, 182, 193),
+    'blue': (135, 206, 235), 'brown': (210, 180, 140), 'yellow': (255, 235, 59),
+    'calico': (250, 235, 215), 'tiger': (255, 165, 0), 'galaxy': (40, 40, 80),
+    'floral': (144, 238, 144),
+    'starry_midnight': (30, 45, 80), 'starry_twilight': (50, 35, 80), 'starry_nebula': (70, 35, 90),
+    'starry_ocean': (30, 70, 100), 'starry_aurora': (30, 100, 70),
+}
+
+DEVIL_BODY_COLOR_MAP = {
+    'devil_leopard': (255, 200, 50), 'devil_fire': (255, 80, 40),
+    'devil_steampunk': (189, 195, 199), 'devil_crystal': (220, 240, 255),
+    'devil_shadow': (40, 20, 60), 'devil_galaxy': (50, 30, 80),
+}
+
+SHAPE_OPTS = ['default', 'cat', 'devil']
+
+
+def resolve_shape(headgear, shape, body_rgb):
+    """Single source of truth for the shape/headgear → (cat_ear_version, cat_ear_style,
+    devil_style, body_rgb) resolution. Must be called once per frame BEFORE body_rgb is
+    used anywhere (generate_octopus_image's own body fill, and every draw_overlay/
+    make_*_frame erase-fill that redraws body-coloured patches on top) — resolving it
+    only inside generate_octopus_image() is not enough, since generate_frame() and the
+    make_*_frame helpers also paint body_rgb directly for their own erase/redraw steps,
+    and would otherwise still use the un-overridden colour, producing a colour-mismatched
+    patch (caught via actual webm frame inspection, see Kenzan's "headgear/skin colour binding" warning).
+
+    Public headgear names carry no version numbers: every cat-ear style name is
+    prefixed with the shared cat_ family tag (mirroring devil_'s own-series prefix),
+    and each of the five cat-ear art generations then keeps its own descriptive
+    sub-family prefix (cat_round/cat_classic/cat_mecha/cat_crystal/cat_fairy) instead
+    of v10/v13/v15/v18/v19; cat_starry_* follows the same cat_ prefix convention.
+    cat_ear_version below stays an internal v10/v13/v15/v18/v19 tag purely to pick
+    which _draw_cat_ears() branch renders the ears — it is never user-facing, and
+    cat_ear_style itself stays the bare colour/theme key (cat_ prefix and sub-family
+    prefix both stripped) so the existing _draw_cat_ears() elif chains need no change."""
+    cat_ear_version = cat_ear_style = None
+    devil_style = None
+    if shape == "cat":
+        if headgear.startswith("cat_round_"):     cat_ear_version, cat_ear_style = "v10", headgear[10:]
+        elif headgear.startswith("cat_classic_"): cat_ear_version, cat_ear_style = "v13", headgear[12:]
+        elif headgear.startswith("cat_mecha_"):   cat_ear_version, cat_ear_style = "v15", headgear[10:]
+        elif headgear.startswith("cat_crystal_"): cat_ear_version, cat_ear_style = "v18", headgear[12:]
+        elif headgear.startswith("cat_fairy_"):   cat_ear_version, cat_ear_style = "v19", headgear[10:]
+        elif headgear in CAT_STARRY_STYLES: cat_ear_version, cat_ear_style = "v15", headgear[4:]
+        else: cat_ear_version, cat_ear_style = "none", headgear
+        if cat_ear_style in CAT_BODY_COLOR_MAP:
+            body_rgb = CAT_BODY_COLOR_MAP[cat_ear_style]
+    elif shape == "devil":
+        devil_style = headgear
+        if devil_style in DEVIL_BODY_COLOR_MAP:
+            body_rgb = DEVIL_BODY_COLOR_MAP[devil_style]
+    return cat_ear_version, cat_ear_style, devil_style, body_rgb
+
+
+def rotate_points(points, angle_degrees, center):
+    angle_rad = math.radians(angle_degrees)
+    cos_val = math.cos(angle_rad); sin_val = math.sin(angle_rad)
+    cx, cy = center
+    return [(cos_val * (x - cx) - sin_val * (y - cy) + cx,
+              sin_val * (x - cx) + cos_val * (y - cy) + cy) for x, y in points]
+
+
+def _draw_cat_ears(draw, px, cat_ear_version, cat_ear_style):
+    """Cat-ear drawing logic merged verbatim from octo_generator_cat_series.py (five generations of art style: v10/v13/v15/v18/v19)."""
+    B = (44, 44, 44, 255); GOLD = (255, 215, 0, 255); W = (255, 255, 255, 255)
+    RED = (255, 90, 90, 255); SKY = (135, 206, 235, 255); YELLOW = (255, 235, 59, 255)
+    PINK = (255, 182, 193, 255); GREEN = (46, 204, 113, 255); PURPLE = (155, 89, 182, 255)
+    SILVER = (189, 195, 199, 255); TAN = (210, 180, 140, 255); ORANGE = (255, 127, 80, 255)
+
+    if cat_ear_version in ["v10", "v13"]:
+        def draw_ref_ears_base(main_color, inner_color, outline_color=None, version="v13"):
+            fill_out = outline_color if outline_color else main_color
+            l_center = (24, 23) if version == "v10" else (23, 23)
+            r_center = (41, 23) if version == "v10" else (42, 23)
+            if version == "v10":
+                l_outline = rotate_points([(19, 25), (21, 15), (24, 11), (29, 16), (30, 21), (26, 21), (22, 23)], -15, l_center)
+                r_outline = rotate_points([(46, 25), (44, 15), (41, 11), (36, 16), (35, 21), (39, 21), (43, 23)], 15, r_center)
+                l_inner = rotate_points([(23, 19), (24, 16), (25, 15), (26, 16), (27, 19), (25, 20)], -15, l_center)
+                r_inner = rotate_points([(42, 19), (41, 16), (40, 15), (39, 16), (38, 19), (40, 20)], 15, r_center)
+                l_fluff = rotate_points([(20, 25), (22, 20), (23, 23), (26, 19), (27, 22), (29, 20), (30, 21), (26, 21), (22, 23)], -15, l_center)
+                r_fluff = rotate_points([(45, 25), (43, 20), (42, 23), (39, 19), (38, 22), (36, 20), (35, 21), (39, 21), (43, 23)], 15, r_center)
+                l_fluff_line = rotate_points([(22, 20), (23, 23), (26, 19), (27, 22), (29, 20)], -15, l_center)
+                r_fluff_line = rotate_points([(43, 20), (42, 23), (39, 19), (38, 22), (36, 20)], 15, r_center)
+                if outline_color:
+                    l_outer = rotate_points([(20, 24), (22, 16), (24, 12), (28, 16), (29, 20), (26, 21), (23, 22)], -15, l_center)
+                    r_outer = rotate_points([(45, 24), (43, 16), (41, 12), (37, 16), (36, 20), (39, 21), (42, 22)], 15, r_center)
+            else:  # v13
+                l_outline = rotate_points([(20, 24), (19, 19), (20, 15), (23, 11), (28, 16), (29, 21), (25, 21), (21, 23)], -15, l_center)
+                r_outline = rotate_points([(45, 24), (46, 19), (45, 15), (42, 11), (37, 16), (36, 21), (40, 21), (44, 23)], 15, r_center)
+                l_inner = rotate_points([(22, 19), (23, 16), (24, 15), (25, 16), (26, 19), (24, 20)], -15, l_center)
+                r_inner = rotate_points([(43, 19), (42, 16), (41, 15), (40, 16), (39, 19), (41, 20)], 15, r_center)
+                l_fluff = rotate_points([(20, 24), (20, 20), (22, 23), (25, 19), (26, 22), (28, 20), (29, 21), (25, 21), (21, 23)], -15, l_center)
+                r_fluff = rotate_points([(45, 24), (45, 20), (43, 23), (40, 19), (39, 22), (37, 20), (36, 21), (40, 21), (44, 23)], 15, r_center)
+                l_fluff_line = rotate_points([(21, 20), (22, 23), (25, 19), (26, 22), (28, 20)], -15, l_center)
+                r_fluff_line = rotate_points([(44, 20), (43, 23), (40, 19), (39, 22), (37, 20)], 15, r_center)
+                if outline_color:
+                    l_outer = rotate_points([(21, 23), (20, 19), (21, 16), (23, 12), (27, 16), (28, 20), (25, 21), (22, 22)], -15, l_center)
+                    r_outer = rotate_points([(44, 23), (45, 19), (44, 16), (42, 12), (38, 16), (37, 20), (40, 21), (43, 22)], 15, r_center)
+
+            draw.polygon(l_outline, fill=fill_out)
+            draw.polygon(r_outline, fill=fill_out)
+            if outline_color:
+                draw.polygon(l_outer, fill=main_color)
+                draw.polygon(r_outer, fill=main_color)
+            draw.polygon(l_inner, fill=inner_color)
+            draw.polygon(r_inner, fill=inner_color)
+            draw.polygon(l_fluff, fill=main_color)
+            draw.polygon(r_fluff, fill=main_color)
+            draw.line(l_fluff_line, fill=main_color)
+            draw.line(r_fluff_line, fill=main_color)
+
+        if cat_ear_style == "pink":
+            draw_ref_ears_base(PINK, (255, 150, 180, 255), PINK, cat_ear_version)
+        elif cat_ear_style == "blue":
+            draw_ref_ears_base(SKY, (150, 200, 255, 255), SKY, cat_ear_version)
+        elif cat_ear_style == "white":
+            draw_ref_ears_base(W, W, W, cat_ear_version)
+        elif cat_ear_style == "black":
+            draw_ref_ears_base((70, 70, 70, 255), (100, 100, 100, 255), (70, 70, 70, 255), cat_ear_version)
+        elif cat_ear_style == "brown":
+            draw_ref_ears_base(TAN, (220, 190, 150, 255), TAN, cat_ear_version)
+        elif cat_ear_style == "yellow":
+            draw_ref_ears_base(YELLOW, (255, 240, 150, 255), YELLOW, cat_ear_version)
+        elif cat_ear_style == "calico":
+            CALICO_BASE = (250, 235, 215, 255) if cat_ear_version == "v13" else W
+            draw_ref_ears_base(CALICO_BASE, PINK, CALICO_BASE, cat_ear_version)
+            draw.ellipse([(15, 17), (19, 21)], fill=ORANGE)
+            draw.ellipse([(45, 13), (49, 17)], fill=B)
+        elif cat_ear_style == "tiger":
+            draw_ref_ears_base(ORANGE, W, ORANGE, cat_ear_version)
+            draw.line([(20, 15), (24, 13)], fill=B); draw.line([(44, 15), (40, 13)], fill=B)
+        elif cat_ear_style == "galaxy":
+            draw_ref_ears_base((30, 30, 60, 255), PINK, (30, 30, 60, 255), cat_ear_version)
+            draw.point([(21, 15), (24, 13), (23, 17), (25, 21)], fill=W)
+            draw.point([(43, 15), (40, 13), (41, 17), (39, 21)], fill=W)
+        elif cat_ear_style == "floral":
+            draw_ref_ears_base(GREEN, PINK, GREEN, cat_ear_version)
+            draw.ellipse([(20, 23), (22, 25)], fill=PINK)
+            draw.ellipse([(42, 23), (44, 25)], fill=PINK)
+
+    elif cat_ear_version == "v15":
+        STARRY_COLORS = {
+            "starry_midnight": {"ear": (26, 43, 77, 255), "inner": (74, 123, 167, 255), "outline": (74, 123, 167, 255), "glow": (168, 216, 255, 200), "stars": (255, 255, 255, 255)},
+            "starry_twilight": {"ear": (43, 27, 77, 255), "inner": (107, 75, 167, 255), "outline": (107, 75, 167, 255), "glow": (216, 168, 255, 200), "stars": (255, 220, 255, 255)},
+            "starry_nebula": {"ear": (61, 26, 77, 255), "inner": (139, 75, 167, 255), "outline": (139, 75, 167, 255), "glow": (255, 136, 255, 200), "stars": (255, 200, 255, 255)},
+            "starry_ocean": {"ear": (26, 61, 92, 255), "inner": (90, 157, 191, 255), "outline": (90, 157, 191, 255), "glow": (168, 255, 255, 200), "stars": (200, 255, 255, 255)},
+            "starry_aurora": {"ear": (26, 77, 61, 255), "inner": (90, 191, 157, 255), "outline": (90, 191, 157, 255), "glow": (168, 255, 136, 200), "stars": (200, 255, 168, 255)},
+        }
+
+        def draw_starry_ears(main_color, inner_color, outline_color, glow_color, star_color):
+            l_center = (23, 23); r_center = (42, 23)
+            l_outline = rotate_points([(20, 24), (19, 19), (20, 15), (23, 11), (28, 16), (29, 21), (25, 21), (21, 23)], -15, l_center)
+            r_outline = rotate_points([(45, 24), (46, 19), (45, 15), (42, 11), (37, 16), (36, 21), (40, 21), (44, 23)], 15, r_center)
+            l_inner = rotate_points([(22, 19), (23, 16), (24, 15), (25, 16), (26, 19), (24, 20)], -15, l_center)
+            r_inner = rotate_points([(43, 19), (42, 16), (41, 15), (40, 16), (39, 19), (41, 20)], 15, r_center)
+            draw.polygon(l_outline, outline=glow_color, width=2)
+            draw.polygon(r_outline, outline=glow_color, width=2)
+            draw.polygon(l_outline, outline=outline_color, width=1)
+            draw.polygon(r_outline, outline=outline_color, width=1)
+            draw.polygon(l_inner, outline=inner_color, width=1)
+            draw.polygon(r_inner, outline=inner_color, width=1)
+            random.seed(hash(cat_ear_style) % 2**32)
+            for _ in range(random.randint(8, 12)):
+                lx_star = random.randint(22, 28); ly_star = random.randint(15, 22)
+                l_star = rotate_points([(lx_star, ly_star)], -15, l_center)[0]
+                if 20 <= l_star[0] <= 29 and 11 <= l_star[1] <= 24:
+                    px[l_star[0], l_star[1]] = star_color
+            random.seed(hash(cat_ear_style) % 2**32 + 1)
+            for _ in range(random.randint(8, 12)):
+                rx_star = random.randint(37, 43); ry_star = random.randint(15, 22)
+                r_star = rotate_points([(rx_star, ry_star)], 15, r_center)[0]
+                if 36 <= r_star[0] <= 45 and 11 <= r_star[1] <= 24:
+                    px[r_star[0], r_star[1]] = star_color
+
+        def draw_mecha_ears(main_color, neon_color, panel_color):
+            l_center = (23, 23); r_center = (42, 23)
+            l_outline = rotate_points([(20, 24), (19, 19), (20, 15), (23, 11), (28, 16), (29, 21), (25, 21), (21, 23)], -15, l_center)
+            r_outline = rotate_points([(45, 24), (46, 19), (45, 15), (42, 11), (37, 16), (36, 21), (40, 21), (44, 23)], 15, r_center)
+            l_inner = rotate_points([(22, 19), (23, 16), (24, 15), (25, 16), (26, 19), (24, 20)], -15, l_center)
+            r_inner = rotate_points([(43, 19), (42, 16), (41, 15), (40, 16), (39, 19), (41, 20)], 15, r_center)
+            draw.polygon(l_outline, fill=main_color)
+            draw.polygon(r_outline, fill=main_color)
+            l_gap = rotate_points([(23, 11), (25, 21)], -15, l_center)
+            r_gap = rotate_points([(42, 11), (40, 21)], 15, r_center)
+            draw.line(l_gap, fill=(30, 30, 30, 255), width=1)
+            draw.line(r_gap, fill=(30, 30, 30, 255), width=1)
+            draw.polygon(l_inner, fill=panel_color)
+            draw.polygon(r_inner, fill=panel_color)
+            l_neon = rotate_points([(24, 16), (25, 19)], -15, l_center)
+            r_neon = rotate_points([(41, 16), (40, 19)], 15, r_center)
+            draw.line(l_neon, fill=neon_color, width=2)
+            draw.line(r_neon, fill=neon_color, width=2)
+            l_ant_base = rotate_points([(20, 15), (18, 9)], -15, l_center)
+            r_ant_base = rotate_points([(45, 15), (47, 9)], 15, r_center)
+            draw.line(l_ant_base, fill=(100, 100, 100, 255), width=1)
+            draw.line(r_ant_base, fill=(100, 100, 100, 255), width=1)
+            l_ant_tip = rotate_points([(18, 9)], -15, l_center)[0]
+            r_ant_tip = rotate_points([(47, 9)], 15, r_center)[0]
+            draw.ellipse([l_ant_tip[0] - 1, l_ant_tip[1] - 1, l_ant_tip[0] + 1, l_ant_tip[1] + 1], fill=neon_color)
+            draw.ellipse([r_ant_tip[0] - 1, r_ant_tip[1] - 1, r_ant_tip[0] + 1, r_ant_tip[1] + 1], fill=neon_color)
+
+        if cat_ear_style == "white": draw_mecha_ears((220, 220, 220, 255), SKY, (80, 80, 80, 255))
+        elif cat_ear_style == "black": draw_mecha_ears((50, 50, 50, 255), RED, (20, 20, 20, 255))
+        elif cat_ear_style == "pink": draw_mecha_ears(PINK, W, (150, 80, 100, 255))
+        elif cat_ear_style == "blue": draw_mecha_ears(SKY, W, (50, 100, 150, 255))
+        elif cat_ear_style == "brown": draw_mecha_ears(TAN, ORANGE, (80, 60, 40, 255))
+        elif cat_ear_style == "yellow": draw_mecha_ears(YELLOW, (255, 100, 0, 255), (150, 130, 20, 255))
+        elif cat_ear_style == "calico":
+            draw_mecha_ears((250, 235, 215, 255), SKY, (80, 80, 80, 255))
+            draw.rectangle([(16, 17), (18, 19)], fill=ORANGE)
+            draw.rectangle([(46, 14), (48, 16)], fill=B)
+        elif cat_ear_style == "tiger":
+            draw_mecha_ears(ORANGE, W, (80, 50, 20, 255))
+            draw.line([(20, 15), (23, 14)], fill=B, width=1); draw.line([(45, 15), (42, 14)], fill=B, width=1)
+        elif cat_ear_style == "galaxy": draw_mecha_ears((40, 40, 80, 255), (0, 255, 255, 255), (20, 20, 40, 255))
+        elif cat_ear_style == "floral": draw_mecha_ears(GREEN, PINK, (50, 100, 50, 255))
+        elif cat_ear_style in STARRY_COLORS:
+            colors = STARRY_COLORS[cat_ear_style]
+            draw_starry_ears(colors["ear"], colors["inner"], colors["outline"], colors["glow"], colors["stars"])
+
+    elif cat_ear_version == "v18":
+        def draw_crystal_ears(main_color, facet1_color, facet2_color, highlight_color=W):
+            l_center = (23, 23); r_center = (42, 23)
+            l_outline = rotate_points([(20, 24), (19, 19), (20, 15), (23, 11), (28, 16), (29, 21), (25, 21), (21, 23)], -15, l_center)
+            r_outline = rotate_points([(45, 24), (46, 19), (45, 15), (42, 11), (37, 16), (36, 21), (40, 21), (44, 23)], 15, r_center)
+            l_mid = rotate_points([(21, 21), (21, 16), (23, 13), (26, 16), (27, 20), (24, 20)], -15, l_center)
+            r_mid = rotate_points([(44, 21), (44, 16), (42, 13), (39, 16), (38, 20), (41, 20)], 15, r_center)
+            l_core = rotate_points([(22, 19), (23, 15), (25, 16), (25, 19), (24, 19)], -15, l_center)
+            r_core = rotate_points([(43, 19), (42, 15), (40, 16), (40, 19), (41, 19)], 15, r_center)
+            draw.polygon(l_outline, fill=main_color)
+            draw.polygon(r_outline, fill=main_color)
+            draw.polygon(l_mid, fill=facet1_color)
+            draw.polygon(r_mid, fill=facet1_color)
+            draw.polygon(l_core, fill=facet2_color)
+            draw.polygon(r_core, fill=facet2_color)
+            l_sparkle = rotate_points([(22, 13)], -15, l_center)[0]
+            r_sparkle = rotate_points([(43, 13)], 15, r_center)[0]
+
+            def draw_sparkle(cx, cy, color):
+                draw.line([(cx - 2, cy), (cx + 2, cy)], fill=color, width=1)
+                draw.line([(cx, cy - 2), (cx, cy + 2)], fill=color, width=1)
+                draw.point((cx, cy), fill=W)
+            draw_sparkle(l_sparkle[0], l_sparkle[1], highlight_color)
+            draw_sparkle(r_sparkle[0], r_sparkle[1], highlight_color)
+            l_edge = rotate_points([(23, 11), (20, 15), (19, 19)], -15, l_center)
+            r_edge = rotate_points([(42, 11), (45, 15), (46, 19)], 15, r_center)
+            draw.line(l_edge, fill=highlight_color, width=1)
+            draw.line(r_edge, fill=highlight_color, width=1)
+
+        if cat_ear_style == "white": draw_crystal_ears((200, 200, 210, 255), (230, 230, 240, 255), W, SKY)
+        elif cat_ear_style == "black": draw_crystal_ears((40, 40, 40, 255), (80, 80, 80, 255), (120, 120, 120, 255), SILVER)
+        elif cat_ear_style == "pink": draw_crystal_ears((220, 100, 150, 255), (250, 150, 180, 255), (255, 200, 220, 255), W)
+        elif cat_ear_style == "blue": draw_crystal_ears((50, 100, 200, 255), (100, 150, 230, 255), (150, 200, 255, 255), W)
+        elif cat_ear_style == "brown": draw_crystal_ears((139, 69, 19, 255), (180, 110, 50, 255), (210, 160, 90, 255), YELLOW)
+        elif cat_ear_style == "yellow": draw_crystal_ears((200, 150, 20, 255), (230, 200, 40, 255), (255, 240, 100, 255), W)
+        elif cat_ear_style == "calico": draw_crystal_ears((200, 180, 150, 255), (230, 210, 180, 255), W, ORANGE)
+        elif cat_ear_style == "tiger": draw_crystal_ears((200, 100, 0, 255), (230, 150, 50, 255), (255, 200, 100, 255), W)
+        elif cat_ear_style == "galaxy": draw_crystal_ears((30, 20, 60, 255), (70, 50, 120, 255), (120, 100, 200, 255), PINK)
+        elif cat_ear_style == "floral": draw_crystal_ears((50, 150, 80, 255), (100, 200, 120, 255), (150, 240, 170, 255), W)
+
+    elif cat_ear_version == "v19":
+        def draw_fairy_ears(main_color, membrane_color, vein_color):
+            l_center = (23, 23); r_center = (42, 23)
+            l_outline = rotate_points([(20, 24), (19, 19), (20, 15), (23, 11), (28, 16), (29, 21), (25, 21), (21, 23)], -15, l_center)
+            r_outline = rotate_points([(45, 24), (46, 19), (45, 15), (42, 11), (37, 16), (36, 21), (40, 21), (44, 23)], 15, r_center)
+            l_inner = rotate_points([(21, 21), (21, 16), (23, 13), (26, 16), (27, 20), (24, 20)], -15, l_center)
+            r_inner = rotate_points([(44, 21), (44, 16), (42, 13), (39, 16), (38, 20), (41, 20)], 15, r_center)
+            draw.polygon(l_outline, fill=main_color)
+            draw.polygon(r_outline, fill=main_color)
+            draw.polygon(l_inner, fill=membrane_color)
+            draw.polygon(r_inner, fill=membrane_color)
+            l_vein1 = rotate_points([(25, 21), (21, 16)], -15, l_center)
+            l_vein2 = rotate_points([(25, 21), (23, 13)], -15, l_center)
+            l_vein3 = rotate_points([(25, 21), (26, 16)], -15, l_center)
+            r_vein1 = rotate_points([(40, 21), (44, 16)], 15, r_center)
+            r_vein2 = rotate_points([(40, 21), (42, 13)], 15, r_center)
+            r_vein3 = rotate_points([(40, 21), (39, 16)], 15, r_center)
+            draw.line(l_vein1, fill=vein_color, width=1)
+            draw.line(l_vein2, fill=vein_color, width=1)
+            draw.line(l_vein3, fill=vein_color, width=1)
+            draw.line(r_vein1, fill=vein_color, width=1)
+            draw.line(r_vein2, fill=vein_color, width=1)
+            draw.line(r_vein3, fill=vein_color, width=1)
+            l_dust = rotate_points([(20, 15), (24, 12), (28, 16)], -15, l_center)
+            r_dust = rotate_points([(45, 15), (41, 12), (37, 16)], 15, r_center)
+            for pt in l_dust:
+                draw.point(pt, fill=vein_color)
+                draw.point((pt[0] - 1, pt[1]), fill=W)
+            for pt in r_dust:
+                draw.point(pt, fill=vein_color)
+                draw.point((pt[0] + 1, pt[1]), fill=W)
+
+        if cat_ear_style == "white": draw_fairy_ears((220, 230, 240, 255), (200, 240, 255, 255), SKY)
+        elif cat_ear_style == "black": draw_fairy_ears((40, 30, 50, 255), (70, 50, 90, 255), PINK)
+        elif cat_ear_style == "pink": draw_fairy_ears((255, 180, 200, 255), (255, 210, 230, 255), W)
+        elif cat_ear_style == "blue": draw_fairy_ears((100, 150, 220, 255), (150, 200, 250, 255), W)
+        elif cat_ear_style == "brown": draw_fairy_ears((160, 110, 70, 255), (200, 160, 110, 255), YELLOW)
+        elif cat_ear_style == "yellow": draw_fairy_ears((240, 200, 50, 255), (255, 240, 150, 255), W)
+        elif cat_ear_style == "calico": draw_fairy_ears((230, 200, 180, 255), (250, 230, 210, 255), ORANGE)
+        elif cat_ear_style == "tiger": draw_fairy_ears((230, 130, 20, 255), (255, 180, 80, 255), YELLOW)
+        elif cat_ear_style == "galaxy": draw_fairy_ears((20, 20, 50, 255), (60, 40, 100, 255), SKY)
+        elif cat_ear_style == "floral": draw_fairy_ears((100, 180, 120, 255), (160, 240, 180, 255), PINK)
+
+
+def _draw_devil_horns(draw, px, devil_style):
+    """Horn drawing logic merged verbatim from octo_generator_devil_series.py."""
+    B = (44, 44, 44, 255); W = (255, 255, 255, 255); RED = (255, 90, 90, 255)
+    SKY = (135, 206, 235, 255); YELLOW = (255, 235, 59, 255); BROWN = (121, 85, 72, 255)
+    PURPLE = (155, 89, 182, 255); SILVER = (189, 195, 199, 255); ORANGE = (255, 127, 80, 255)
+    GOLD = (255, 215, 0, 255)
+
+    if devil_style == "devil_steampunk":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=BROWN, outline=GOLD)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=BROWN, outline=GOLD)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=SILVER)
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=SILVER)
+        draw.ellipse([(23, 16), (25, 18)], fill=GOLD)
+        draw.ellipse([(39, 16), (41, 18)], fill=GOLD)
+    elif devil_style == "devil_leopard":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=YELLOW, outline=B)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=YELLOW, outline=B)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=W)
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=W)
+        draw.point([(23, 14), (25, 18), (27, 15)], fill=B)
+        draw.point([(41, 14), (39, 18), (37, 15)], fill=B)
+    elif devil_style == "devil_fire":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=RED, outline=ORANGE)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=RED, outline=ORANGE)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=YELLOW)
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=YELLOW)
+    elif devil_style == "devil_shadow":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=B, outline=PURPLE)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=B, outline=PURPLE)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=PURPLE)
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=PURPLE)
+    elif devil_style == "devil_galaxy":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=(20, 20, 50, 255), outline=PURPLE)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=(20, 20, 50, 255), outline=PURPLE)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=(255, 182, 193, 255))
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=(255, 182, 193, 255))
+        draw.point([(23, 12), (26, 10), (25, 14), (27, 18)], fill=W)
+        draw.point([(41, 12), (38, 10), (39, 14), (37, 18)], fill=W)
+    elif devil_style == "devil_crystal":
+        draw.polygon([(21, 24), (24, 8), (29, 20)], fill=W, outline=SKY)
+        draw.polygon([(43, 24), (40, 8), (35, 20)], fill=W, outline=SKY)
+        draw.polygon([(23, 21), (24, 12), (27, 18)], fill=SKY)
+        draw.polygon([(41, 21), (40, 12), (37, 18)], fill=SKY)
+        draw.line([(24, 8), (27, 18)], fill=SKY)
+        draw.line([(40, 8), (37, 18)], fill=SKY)
+
+
+# ── Mage-themed headgear helpers (scarves around the neck, ancient pointed hat, owl) ──
+_MAGE_SCARF = {  # name: (main, accent, shade)
+    "red": ((178, 28, 38, 255), (240, 192, 56, 255), (120, 16, 26, 255)),
+    "green":  ((34, 125, 66, 255), (196, 202, 206, 255), (20, 84, 42, 255)),
+    "blue":  ((44, 86, 178, 255), (196, 136, 66, 255), (28, 56, 128, 255)),
+    "yellow": ((248, 208, 44, 255), (44, 44, 44, 255), (200, 160, 20, 255)),
+}
+
+
+def _draw_mage_scarf(d, tone):
+    """Neck scarf; must be drawn AFTER the tentacles so it wraps over their roots."""
+    main, acc, shade = _MAGE_SCARF[tone]
+    for x in range(19, 46):
+        off = int(round(2 * (1 - ((x - 32) / 13.0) ** 2)))
+        col = acc if (x - 19) % 6 in (4, 5) else main
+        d.line([x, 38 + off, x, 41 + off], fill=col)
+        d.point([x, 42 + off], fill=shade)
+    # hanging tail on the right with horizontal stripes and fringe
+    for y in range(42, 53):
+        col = acc if (y - 42) % 5 in (3, 4) else main
+        d.line([37, y, 41, y], fill=col)
+        d.point([42, y], fill=shade)
+        d.point([36, y], fill=shade)
+    for x in (37, 39, 41):
+        d.point([x, 53], fill=main)
+    d.point([39, 54], fill=main)
+
+
+def _draw_mage_hat_ancient(d):
+    hat = (150, 108, 68, 255); hat_d = (108, 72, 42, 255); hat_l = (178, 136, 92, 255)
+    d.polygon([(24, 18), (29, 10), (35, 11), (40, 18)], fill=hat)
+    d.polygon([(29, 10), (33, 5), (41, 4), (40, 7), (35, 8), (34, 11)], fill=hat)
+    d.line([41, 4, 40, 7], fill=hat_d, width=1)
+    d.ellipse([19, 16, 45, 21], fill=hat, outline=hat_d)
+    d.line([25, 15, 39, 15], fill=hat_d, width=1)
+    d.line([28, 12, 31, 12], fill=hat_l, width=1)
+    for x in (28, 33, 37):
+        d.point([x, 14], fill=hat_l)
+
+
+def _draw_mage_owl(d):
+    W_ = (250, 250, 252, 255); S_ = (200, 205, 212, 255); Y_ = (255, 205, 40, 255)
+    d.ellipse([27, 10, 37, 20], fill=W_, outline=S_)
+    d.ellipse([28, 6, 36, 14], fill=W_, outline=S_)
+    d.line([26, 13, 26, 18], fill=S_, width=1)
+    d.line([38, 13, 38, 18], fill=S_, width=1)
+    d.point([30, 9], fill=Y_); d.point([34, 9], fill=Y_)
+    d.point([30, 10], fill=(30, 30, 30, 255)); d.point([34, 10], fill=(30, 30, 30, 255))
+    d.point([32, 11], fill=(255, 150, 60, 255)); d.point([32, 12], fill=(255, 150, 60, 255))
+    for x, y in ((29, 16), (33, 17), (31, 18), (35, 15)):
+        d.point([x, y], fill=S_)
+
+
+_MAGE_HAT_BAND = {  # tone: band colour
+    "red": (178, 28, 38, 255), "green": (34, 125, 66, 255),
+    "blue": (44, 86, 178, 255), "yellow": (248, 208, 44, 255),
+}
+
+
+def _draw_mage_hat_black(d, tone):
+    blk = (38, 38, 48, 255); blk_d = (20, 20, 28, 255); blk_l = (70, 70, 86, 255)
+    d.polygon([(25, 18), (32, 3), (39, 18)], fill=blk)
+    d.line([32, 4, 28, 16], fill=blk_l, width=1)
+    d.ellipse([17, 16, 47, 22], fill=blk, outline=blk_d)
+    d.rectangle([26, 14, 38, 17], fill=_MAGE_HAT_BAND[tone])
+    d.rectangle([31, 14, 33, 17], fill=(196, 202, 206, 255))
+    d.point([32, 15], fill=blk_d)
+
+
+def _draw_mage_hat_midnight(d):
+    navy = (32, 42, 108, 255); navy_d = (18, 26, 74, 255); G_ = (255, 215, 0, 255)
+    d.polygon([(25, 18), (32, 3), (39, 18)], fill=navy)
+    d.ellipse([17, 16, 47, 22], fill=navy, outline=navy_d)
+    d.rectangle([26, 15, 38, 17], fill=navy_d)
+    d.point([32, 8], fill=G_); d.point([31, 8], fill=G_); d.point([33, 8], fill=G_); d.point([32, 7], fill=G_); d.point([32, 9], fill=G_)
+    d.point([29, 13], fill=G_); d.point([36, 12], fill=G_); d.point([34, 15], fill=G_)
+    d.arc([26, 14, 31, 19], start=90, end=270, fill=G_, width=1)
+    d.point([36, 18], fill=G_); d.point([22, 19], fill=G_); d.point([42, 19], fill=G_)
+
+
+def _draw_mage_hat_floppy(d):
+    pu = (128, 66, 178, 255); pu_d = (88, 40, 130, 255); G_ = (255, 215, 0, 255)
+    d.polygon([(24, 18), (28, 9), (35, 8), (40, 18)], fill=pu)
+    d.polygon([(28, 9), (31, 4), (40, 3), (46, 8), (43, 9), (39, 6), (35, 8)], fill=pu)
+    d.line([42, 7, 46, 8], fill=pu_d, width=1)
+    d.ellipse([17, 16, 47, 22], fill=pu, outline=pu_d)
+    d.line([25, 15, 39, 15], fill=G_, width=1)
+    d.point([32, 12], fill=G_); d.point([31, 12], fill=G_); d.point([33, 12], fill=G_); d.point([32, 11], fill=G_)
+
+
+
+
+
+
+def _draw_mage_wand(d, cx, cy, kind):
+    G_ = (255, 220, 90, 255); W_ = (255, 255, 255, 255)
+    def spark(c):
+        d.point([cx, cy - 13], fill=c); d.point([cx, cy - 11], fill=c)
+        d.point([cx - 1, cy - 12], fill=c); d.point([cx + 1, cy - 12], fill=c); d.point([cx, cy - 12], fill=W_)
+    if kind == "smooth":      # smooth light-brown, darker knobbed handle
+        d.rectangle([cx, cy - 9, cx, cy + 3], fill=(176, 120, 64, 255))
+        d.rectangle([cx - 1, cy + 3, cx + 1, cy + 9], fill=(110, 66, 32, 255))
+        d.point([cx, cy + 10], fill=(110, 66, 32, 255)); spark(G_)
+    elif kind == "knobbly":    # knobbly: pale, knobbly bumps
+        d.rectangle([cx, cy - 9, cx, cy + 9], fill=(226, 220, 200, 255))
+        for y in (-5, 0, 5):
+            d.rectangle([cx - 1, cy + y, cx + 1, cy + y + 1], fill=(196, 188, 164, 255))
+        d.rectangle([cx - 1, cy + 7, cx + 1, cy + 10], fill=(150, 140, 116, 255)); spark((255, 240, 160, 255))
+    elif kind == "twisted":     # twisted: brown with green leaves
+        for i, y in enumerate(range(cy - 9, cy + 10)):
+            d.point([cx + (1 if (i // 3) % 2 else 0), y], fill=(112, 78, 44, 255))
+        for x, y in ((cx - 1, cy - 4), (cx + 2, cy), (cx - 1, cy + 5)):
+            d.point([x, y], fill=(70, 160, 76, 255))
+        d.rectangle([cx, cy + 7, cx + 1, cy + 10], fill=(80, 52, 28, 255)); spark((150, 235, 150, 255))
+    elif kind == "ridged":     # bone-white, ridged, sharp
+        d.rectangle([cx, cy - 9, cx, cy + 9], fill=(242, 238, 226, 255))
+        for y in range(cy - 6, cy + 9, 3):
+            d.point([cx - 1, y], fill=(190, 184, 170, 255)); d.point([cx + 1, y], fill=(190, 184, 170, 255))
+        d.rectangle([cx - 1, cy + 5, cx + 1, cy + 10], fill=(214, 208, 192, 255)); spark((110, 225, 130, 255))
+    elif kind == "rough":   # chestnut, rough and notched
+        d.rectangle([cx, cy - 9, cx, cy + 9], fill=(150, 74, 40, 255))
+        for x, y in ((cx - 1, cy - 3), (cx + 1, cy + 1), (cx - 1, cy + 4)):
+            d.point([x, y], fill=(150, 74, 40, 255))
+        d.rectangle([cx - 1, cy + 6, cx + 1, cy + 10], fill=(96, 44, 24, 255)); spark((255, 160, 80, 255))
+
+
+# ── Bloom flower headgear (big flower on a short stem; flower centre (32,8)) ──────
+_BL_STEM = (60, 160, 70, 255); _BL_STEM_D = (35, 110, 45, 255); _BL_LEAF = (80, 190, 85, 255)
+_BL_CLASSIC = {  # name: (petal, petal shade)
+    "red":    ((225, 55, 60, 255),   (170, 30, 40, 255)),
+    "blue":   ((70, 130, 225, 255),  (40, 85, 175, 255)),
+    "white":  ((250, 248, 250, 255), (205, 200, 215, 255)),
+    "pink":   ((255, 140, 185, 255), (215, 95, 145, 255)),
+    "purple": ((160, 100, 220, 255), (115, 65, 175, 255)),
+}
+
+
+def _draw_bloom_flower(d, kind):
+    if kind in ("leaf", "sprout"):
+        _draw_bloom_leaf(d, kind); return
+    CX, CY = 32, 8
+    d.line([CX, CY + 4, CX, 19], fill=_BL_STEM, width=2)
+    d.line([CX + 1, CY + 4, CX + 1, 19], fill=_BL_STEM_D, width=1)
+    d.polygon([(CX + 1, 16), (CX + 6, 13), (CX + 5, 17)], fill=_BL_LEAF)
+
+    def ring(n, r, pr, color, shade=None, start=-math.pi / 2):
+        for i in range(n):
+            a = start + i * 2 * math.pi / n
+            x = CX + round(math.cos(a) * r); y = CY + round(math.sin(a) * r)
+            d.ellipse([x - pr, y - pr, x + pr, y + pr], fill=color)
+            if shade: d.point([x, y + pr], fill=shade)
+
+    if kind in _BL_CLASSIC:
+        pc, pd = _BL_CLASSIC[kind]
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            x = CX + round(math.cos(a) * 4.5); y = CY + round(math.sin(a) * 4.5)
+            d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=pc)
+            d.point([x + 1, y + 2], fill=pd); d.point([x, y + 3], fill=pd)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 215, 60, 255))
+        d.point([CX + 1, CY + 1], fill=(220, 165, 20, 255)); d.point([CX, CY + 2], fill=(220, 165, 20, 255))
+    elif kind == "sakura":
+        P, PD = (255, 175, 205, 255), (235, 120, 165, 255)
+        ring(5, 4, 3, P, PD)
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            d.point([CX + round(math.cos(a) * 7), CY + round(math.sin(a) * 7)], fill=(0, 0, 0, 0))
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 235, 200, 255))
+        for ox, oy in [(0, -1), (-1, 1), (1, 1)]: d.point([CX + ox, CY + oy], fill=PD)
+    elif kind == "sunflower":
+        ring(8, 5, 2, (255, 205, 40, 255), (230, 150, 20, 255))
+        d.ellipse([CX - 3, CY - 3, CX + 3, CY + 3], fill=(110, 65, 25, 255))
+        for ox, oy in [(-1, -1), (1, 0), (-1, 1), (0, -2)]: d.point([CX + ox, CY + oy], fill=(70, 40, 15, 255))
+        d.point([CX + 1, CY - 1], fill=(160, 105, 45, 255))
+    elif kind == "daisy":
+        for i in range(10):
+            a = -math.pi / 2 + i * 2 * math.pi / 10
+            x1 = CX + round(math.cos(a) * 7); y1 = CY + round(math.sin(a) * 7)
+            d.line([CX, CY, x1, y1], fill=(255, 255, 255, 255), width=2)
+            d.point([x1, y1], fill=(225, 225, 235, 255))
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(255, 205, 40, 255))
+        d.point([CX + 1, CY + 1], fill=(225, 160, 20, 255))
+    elif kind == "tulip":
+        R, RD, RL = (225, 50, 70, 255), (170, 25, 45, 255), (250, 110, 120, 255)
+        d.polygon([(CX - 5, CY - 6), (CX - 5, CY + 2), (CX, CY + 4), (CX, CY - 3)], fill=R)
+        d.polygon([(CX + 5, CY - 6), (CX + 5, CY + 2), (CX, CY + 4), (CX, CY - 3)], fill=R)
+        d.polygon([(CX - 3, CY - 4), (CX - 3, CY + 3), (CX, CY + 5), (CX + 3, CY + 3), (CX + 3, CY - 4), (CX, CY - 7)], fill=RL)
+        d.line([CX, CY - 6, CX, CY + 4], fill=RD, width=1)
+        d.point([CX - 4, CY - 6], fill=(0, 0, 0, 0)); d.point([CX + 4, CY - 6], fill=(0, 0, 0, 0))
+    elif kind == "morning_glory":
+        B, BD = (95, 110, 225, 255), (60, 70, 175, 255)
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=B)
+        for i in range(5):
+            a = -math.pi / 2 + i * 2 * math.pi / 5
+            d.line([CX, CY, CX + round(math.cos(a) * 4), CY + round(math.sin(a) * 4)], fill=(210, 220, 255, 255), width=1)
+            d.point([CX + round(math.cos(a + math.pi / 5) * 6), CY + round(math.sin(a + math.pi / 5) * 6)], fill=BD)
+        d.ellipse([CX - 1, CY - 1, CX + 1, CY + 1], fill=(255, 245, 160, 255))
+    elif kind == "rose":
+        R1, R2, R3, RD = (215, 40, 60, 255), (240, 80, 95, 255), (190, 25, 50, 255), (140, 15, 35, 255)
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=R1)
+        d.ellipse([CX - 4, CY - 4, CX + 4, CY + 4], fill=R2, outline=R3)
+        d.ellipse([CX - 2, CY - 3, CX + 3, CY + 2], fill=R1, outline=RD)
+        d.arc([CX - 1, CY - 2, CX + 2, CY + 1], 0, 270, fill=RD)
+        d.point([CX - 5, CY - 3], fill=R3); d.point([CX + 5, CY + 2], fill=R3)
+    elif kind == "cosmos":
+        P = (255, 130, 175, 255)
+        ring(8, 4, 2, P, (225, 85, 135, 255))
+        d.ellipse([CX - 3, CY - 3, CX + 3, CY + 3], fill=P)
+        d.ellipse([CX - 1, CY - 1, CX + 1, CY + 1], fill=(255, 205, 40, 255))
+        for i in range(8):
+            a = -math.pi / 2 + i * 2 * math.pi / 8
+            d.point([CX + round(math.cos(a) * 6), CY + round(math.sin(a) * 6)], fill=(0, 0, 0, 0))
+    elif kind == "lotus":
+        PL, PM, PD = (255, 205, 225, 255), (250, 150, 190, 255), (225, 100, 150, 255)
+        d.polygon([(CX - 7, CY - 2), (CX - 3, CY + 3), (CX - 1, CY - 1)], fill=PL)
+        d.polygon([(CX + 7, CY - 2), (CX + 3, CY + 3), (CX + 1, CY - 1)], fill=PL)
+        d.polygon([(CX - 5, CY - 6), (CX - 4, CY + 3), (CX, CY + 1)], fill=PM)
+        d.polygon([(CX + 5, CY - 6), (CX + 4, CY + 3), (CX, CY + 1)], fill=PM)
+        d.polygon([(CX, CY - 7), (CX - 3, CY + 3), (CX + 3, CY + 3)], fill=PD)
+        d.line([CX, CY - 5, CX, CY + 1], fill=PM, width=1)
+        d.rectangle([CX - 2, CY + 3, CX + 2, CY + 4], fill=(255, 215, 70, 255))
+    elif kind == "poppy":
+        ring(4, 3, 3, (255, 95, 45, 255), (215, 55, 25, 255), start=-math.pi / 4)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=(45, 30, 40, 255))
+        for ox, oy in [(-3, 0), (3, 0), (0, -3), (0, 3)]: d.point([CX + ox, CY + oy], fill=(45, 30, 40, 255))
+        d.point([CX, CY], fill=(120, 130, 60, 255))
+    elif kind == "hydrangea":
+        cols = [(95, 125, 230, 255), (140, 110, 230, 255), (120, 165, 245, 255), (185, 130, 235, 255)]
+        d.ellipse([CX - 6, CY - 6, CX + 6, CY + 6], fill=(120, 140, 235, 255))
+        spots = [(-4, -3), (0, -5), (4, -3), (-5, 1), (-1, -1), (3, 1), (5, -1), (-3, 4), (1, 3), (4, 4), (-1, 5), (0, 1)]
+        for i, (ox, oy) in enumerate(spots):
+            for dx, dy in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]:
+                d.point([CX + ox + dx, CY + oy + dy], fill=cols[i % 4])
+            d.point([CX + ox, CY + oy], fill=(235, 240, 255, 255))
+    elif kind == "pansy":
+        PU, PUD, YE = (150, 85, 210, 255), (100, 50, 160, 255), (255, 215, 70, 255)
+        d.ellipse([CX - 6, CY - 6, CX - 1, CY - 1], fill=PU); d.ellipse([CX + 1, CY - 6, CX + 6, CY - 1], fill=PU)
+        d.ellipse([CX - 7, CY - 2, CX - 2, CY + 3], fill=PU); d.ellipse([CX + 2, CY - 2, CX + 7, CY + 3], fill=PU)
+        d.ellipse([CX - 4, CY, CX + 4, CY + 6], fill=YE)
+        d.ellipse([CX - 2, CY - 2, CX + 2, CY + 2], fill=PUD)
+        d.point([CX, CY], fill=YE)
+        for ox in (-2, 0, 2): d.line([CX + ox, CY + 2, CX + ox, CY + 5], fill=PUD, width=1)
+
+
+# ── Sprout leaves (one leaf slanting up = leaf, two leaves = sprout), reusing the short stem ──
+_BL_LEAF_A = (96, 205, 92, 255); _BL_LEAF_B = (58, 160, 70, 255)
+_BL_LEAF_L = (150, 230, 130, 255); _BL_RIB = (40, 125, 55, 255)
+
+
+def _bl_leaf_shape(d, base, tip, width, bend):
+    bx, by = base; tx, ty = tip
+    L = math.hypot(tx - bx, ty - by)
+    ax, ay = (tx - bx) / L, (ty - by) / L
+    nx, ny = -ay, ax
+    up, low = [], []
+    for i in range(13):
+        u = i / 12
+        w = width * (math.sin(math.pi * u) ** 0.85)
+        cx = bx + (tx - bx) * u + nx * bend * math.sin(math.pi * u)
+        cy = by + (ty - by) * u + ny * bend * math.sin(math.pi * u)
+        up.append((cx - nx * w, cy - ny * w)); low.append((cx + nx * w, cy + ny * w))
+    d.polygon(up + low[::-1], fill=_BL_LEAF_A)
+    d.polygon(low + [(tx, ty), (bx, by)], fill=_BL_LEAF_B)
+    d.line([bx, by, tx, ty], fill=_BL_RIB, width=1)
+    d.point([round(up[4][0]), round(up[4][1])], fill=_BL_LEAF_L)
+    d.point([round(up[6][0]), round(up[6][1])], fill=_BL_LEAF_L)
+
+
+def _draw_bloom_leaf(d, kind):
+    d.line([32, 13, 32, 19], fill=_BL_STEM, width=2)
+    d.line([33, 13, 33, 19], fill=_BL_STEM_D, width=1)
+    if kind == "leaf":
+        _bl_leaf_shape(d, (32, 13), (45, 4), 3.6, 1.2)
+    else:  # sprout
+        _bl_leaf_shape(d, (32, 13), (21, 5), 3.2, -1.0)
+        _bl_leaf_shape(d, (33, 13), (44, 5), 3.2, 1.0)
+
+
+_BLOOM_KINDS = ["leaf", "sprout"] + list(_BL_CLASSIC) + ["sakura", "sunflower", "daisy", "tulip", "morning_glory",
+                                     "rose", "cosmos", "lotus", "poppy", "hydrangea", "pansy"]
+
 
 def generate_octopus_image(body_rgb=(150, 150, 150),
                             mood="base", eyewear="none",
                             headgear="none", item_r="none", item_l="none",
-                            blush_style="oval", has_gold=False, size=64, scale=8, **_kw):
+                            blush_style="oval", has_gold=False, size=64, scale=8,
+                            shape="default", **_kw):
     """Standalone v2 octopus generator. Full replication of v1 component logic with targeted fixes:
     - chef hat: rectangle [28,14,36,18] (centered; was [24,14,32,18]); drawn before ellipse
     - love mood: blush_style is respected (v1 forced 'hearts')
     - all blush colors use alpha=255 (solid)
+    - shape='cat'/'devil' (Phase 4): headgear is reinterpreted as the ear/horn style key
+      (see CAT_BODY_COLOR_MAP/DEVIL_BODY_COLOR_MAP for the forced body-color pairing)
     """
     img  = Image.new('RGBA', (size, size), (0, 0, 0, 0))
     px   = img.load()
@@ -50,6 +701,14 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
     PINK   = (255, 182, 193, 255); SKY    = (135, 206, 235, 255); YELLOW = (255, 235,  59, 255)
     GREEN  = ( 46, 204, 113, 255); BROWN  = (121,  85,  72, 255); PURPLE = (155,  89, 182, 255)
     SILVER = (189, 195, 199, 255); TAN    = (210, 180, 140, 255); ORANGE = (255, 127,  80, 255)
+
+    # Phase 4: when shape != 'default', headgear becomes a shape-style key; the original
+    # scripts' version-prefix parsing and the "headgear -> skin colour" forced-override
+    # binding are kept, and the override must be done before body_color is computed below.
+    # (resolve_shape is also called once up-front by generate_frame(), so that the erase-and-redraw
+    # steps of draw_overlay / make_*_frame get the same overridden body_rgb; calling it again
+    # here is an idempotent safety net for callers that invoke generate_octopus_image() directly.)
+    cat_ear_version, cat_ear_style, devil_style, body_rgb = resolve_shape(headgear, shape, body_rgb)
 
     body_color = (*body_rgb, 255)
     _is_gold = has_gold or globals().get('CURRENT_HAS_GOLD', False)
@@ -131,7 +790,9 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
             draw.line([ex-4,ey-4,ex+4,ey-4],fill=B); draw.line([ex-4,ey-4,ex-4,ey+2],fill=B); draw.line([ex+4,ey-4,ex+4,ey+2],fill=B)
         draw.line([lx+4,ly,rx-4,ly],fill=B)
 
-    if   headgear == "grad":         draw.rectangle([22,17,42,20],fill=B); draw.polygon([(32,9),(44,14),(32,19),(20,14)],fill=B); draw.line([32,9,44,14],fill=(70,70,70,255),width=1); px[32,9]=GOLD; draw.line([44,14,46,18],fill=GOLD,width=1); draw.line([46,18,45,22],fill=GOLD,width=1); draw.line([46,18,46,22],fill=GOLD,width=1); draw.line([46,18,47,22],fill=GOLD,width=1)
+    if   shape == "cat":              _draw_cat_ears(draw, px, cat_ear_version, cat_ear_style)
+    elif shape == "devil":           _draw_devil_horns(draw, px, devil_style)
+    elif headgear == "grad":         draw.rectangle([22,17,42,20],fill=B); draw.polygon([(32,9),(44,14),(32,19),(20,14)],fill=B); draw.line([32,9,44,14],fill=(70,70,70,255),width=1); px[32,9]=GOLD; draw.line([44,14,46,18],fill=GOLD,width=1); draw.line([46,18,45,22],fill=GOLD,width=1); draw.line([46,18,46,22],fill=GOLD,width=1); draw.line([46,18,47,22],fill=GOLD,width=1)
     elif headgear == "crown":        draw.polygon([(24,18),(24,12),(28,16),(32,10),(36,16),(40,12),(40,18)],fill=GOLD,outline=B); px[32,14]=RED
     elif headgear == "viking":       draw.ellipse([24,12,40,20],fill=SILVER,outline=B); draw.polygon([(24,16),(18,8),(26,14)],fill=W); draw.polygon([(40,16),(46,8),(38,14)],fill=W)
     elif headgear == "wizard":       draw.polygon([(22,18),(32,6),(42,18)],fill=PURPLE,outline=B); draw.rectangle([18,18,46,20],fill=PURPLE,outline=B)
@@ -185,6 +846,39 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
     elif headgear == "antenna":      draw.line([32,18,32,8],fill=SILVER,width=1); draw.ellipse([30,6,34,10],fill=RED)
     elif headgear == "bunny_ears":   draw.arc([19,16,45,48],start=207,end=333,fill=W,width=3); draw.polygon([(22,21),(22,9),(25,4),(27,9),(27,19)],fill=W); draw.polygon([(42,21),(42,9),(39,4),(37,9),(37,19)],fill=W); draw.polygon([(23,19),(23,10),(25,6),(26,10),(26,19)],fill=PINK); draw.polygon([(41,19),(41,10),(39,6),(38,10),(38,19)],fill=PINK)
     elif headgear == "bear_ears":    draw.arc([14,18,50,54],start=225,end=315,fill=(140,90,50,255),width=2); draw.ellipse([19,15,27,21],fill=(165,110,65,255)); draw.ellipse([37,15,45,21],fill=(165,110,65,255)); draw.ellipse([21,16,25,20],fill=(215,170,115,255)); draw.ellipse([39,16,43,20],fill=(215,170,115,255))
+    elif headgear == "mage_scarf_red":     pass  # drawn after the tentacles (see below)
+    elif headgear == "mage_scarf_green":      pass  # drawn after the tentacles (see below)
+    elif headgear == "mage_scarf_blue":      pass  # drawn after the tentacles (see below)
+    elif headgear == "mage_scarf_yellow":     pass  # drawn after the tentacles (see below)
+    elif headgear == "mage_hat_ancient":          _draw_mage_hat_ancient(draw)
+    elif headgear == "mage_owl":                  _draw_mage_owl(draw)
+    elif headgear == "mage_hat_red":       _draw_mage_hat_black(draw, "red")
+    elif headgear == "mage_hat_green":        _draw_mage_hat_black(draw, "green")
+    elif headgear == "mage_hat_blue":        _draw_mage_hat_black(draw, "blue")
+    elif headgear == "mage_hat_yellow":       _draw_mage_hat_black(draw, "yellow")
+    elif headgear == "mage_hat_midnight":         _draw_mage_hat_midnight(draw)
+    elif headgear == "mage_hat_floppy":           _draw_mage_hat_floppy(draw)
+    elif headgear == "mage_set_ancient_red":_draw_mage_hat_ancient(draw)
+    elif headgear == "mage_set_black_red": _draw_mage_hat_black(draw, "red")
+    elif headgear == "mage_set_midnight_red":_draw_mage_hat_midnight(draw)
+    elif headgear == "mage_set_floppy_red":_draw_mage_hat_floppy(draw)
+    elif headgear == "mage_set_owl_red":   _draw_mage_owl(draw)
+    elif headgear == "mage_set_ancient_green":_draw_mage_hat_ancient(draw)
+    elif headgear == "mage_set_black_green":  _draw_mage_hat_black(draw, "green")
+    elif headgear == "mage_set_midnight_green":_draw_mage_hat_midnight(draw)
+    elif headgear == "mage_set_floppy_green": _draw_mage_hat_floppy(draw)
+    elif headgear == "mage_set_owl_green":    _draw_mage_owl(draw)
+    elif headgear == "mage_set_ancient_blue":_draw_mage_hat_ancient(draw)
+    elif headgear == "mage_set_black_blue":  _draw_mage_hat_black(draw, "blue")
+    elif headgear == "mage_set_midnight_blue":_draw_mage_hat_midnight(draw)
+    elif headgear == "mage_set_floppy_blue": _draw_mage_hat_floppy(draw)
+    elif headgear == "mage_set_owl_blue":    _draw_mage_owl(draw)
+    elif headgear == "mage_set_ancient_yellow":_draw_mage_hat_ancient(draw)
+    elif headgear == "mage_set_black_yellow": _draw_mage_hat_black(draw, "yellow")
+    elif headgear == "mage_set_midnight_yellow":_draw_mage_hat_midnight(draw)
+    elif headgear == "mage_set_floppy_yellow":_draw_mage_hat_floppy(draw)
+    elif headgear == "mage_set_owl_yellow":   _draw_mage_owl(draw)
+    elif headgear.startswith("bloom_") and headgear[6:] in _BLOOM_KINDS: _draw_bloom_flower(draw, headgear[6:])
     elif headgear == "bucket_hat":   draw.ellipse([14,18,50,26],fill=TAN); draw.rectangle([22,12,42,19],fill=TAN); draw.ellipse([22,10,42,13],fill=TAN); draw.rectangle([22,11,42,12],fill=TAN); draw.rectangle([22,16,42,17],fill=(160,130,100,255))
 
     def draw_fleshy_tentacle(anchor_x, anchor_y, side, stretch, hook_w, hook_h):
@@ -197,12 +891,19 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
             draw.ellipse([_cx-2,_cy-2,_cx+2,_cy+2],fill=body_color)
     draw_fleshy_tentacle(23,44,-1,4,4,5); draw_fleshy_tentacle(41,44,1,4,4,5)
     draw_fleshy_tentacle(29,46,-1,2,2,3); draw_fleshy_tentacle(35,46,1,2,2,3)
+    if headgear.startswith("mage_scarf_"): _draw_mage_scarf(draw, headgear[len("mage_scarf_"):])
+    elif headgear.startswith("mage_set_"): _draw_mage_scarf(draw, headgear.rsplit("_", 1)[1])
 
     def draw_handheld(item_type, side):
         _cx=52 if side=='r' else 12; _cy=38
         if   item_type=="flower":        draw.line([_cx,_cy,_cx,_cy+6],fill=GREEN); draw.point((_cx-1,_cy+3),fill=GREEN); draw.ellipse([_cx-3,_cy-5,_cx+3,_cy+1],fill=RED); px[_cx,_cy-2]=YELLOW; px[_cx-2,_cy-4]=PINK; px[_cx+2,_cy-4]=PINK
         elif item_type=="sword":         draw.rectangle([_cx-2,_cy-8,_cx+2,_cy+3],fill=SILVER,outline=B); draw.polygon([(_cx-2,_cy-8),(_cx,_cy-13),(_cx+2,_cy-8)],fill=SILVER,outline=B); draw.line([_cx,_cy-11,_cx,_cy+2],fill=W); draw.line([_cx-5,_cy+3,_cx+5,_cy+3],fill=GOLD,width=2); draw.rectangle([_cx-1,_cy+4,_cx+1,_cy+8],fill=BROWN,outline=B); draw.point([_cx,_cy+9],fill=GOLD)
         elif item_type=="shield":        draw.polygon([(_cx-5,_cy-5),(_cx+5,_cy-5),(_cx+5,_cy+2),(_cx,_cy+8),(_cx-5,_cy+2)],fill=SILVER,outline=B); draw.rectangle([_cx-2,_cy-5,_cx+2,_cy+3],fill=BLUE); draw.line([_cx,_cy-3,_cx,_cy+1],fill=W)
+        elif item_type=="mage_wand_smooth":   _draw_mage_wand(draw, _cx, _cy, "smooth")
+        elif item_type=="mage_wand_knobbly":   _draw_mage_wand(draw, _cx, _cy, "knobbly")
+        elif item_type=="mage_wand_twisted":    _draw_mage_wand(draw, _cx, _cy, "twisted")
+        elif item_type=="mage_wand_ridged":    _draw_mage_wand(draw, _cx, _cy, "ridged")
+        elif item_type=="mage_wand_rough":  _draw_mage_wand(draw, _cx, _cy, "rough")
         elif item_type=="wand":          draw.line([_cx,_cy-8,_cx,_cy+8],fill=BROWN,width=1); draw.line([_cx-3,_cy-11,_cx+3,_cy-11],fill=GOLD,width=1); draw.line([_cx,_cy-14,_cx,_cy-8],fill=GOLD,width=1); px[_cx-2,_cy-13]=GOLD; px[_cx+2,_cy-13]=GOLD; px[_cx-2,_cy-9]=GOLD; px[_cx+2,_cy-9]=GOLD; px[_cx,_cy-11]=W
         elif item_type=="chinese_lantern": draw.line([_cx,_cy-6,_cx,_cy-3],fill=B,width=1); draw.rectangle([_cx-1,_cy-4,_cx+1,_cy-3],fill=GOLD); draw.polygon([(_cx-3,_cy-3),(_cx+3,_cy-3),(_cx+5,_cy),(_cx+5,_cy+4),(_cx+3,_cy+6),(_cx-3,_cy+6),(_cx-5,_cy+4),(_cx-5,_cy)],fill=RED,outline=B); draw.line([_cx-5,_cy+2,_cx+5,_cy+2],fill=GOLD,width=1); px[_cx,_cy+3]=(255,180,100,255); draw.line([_cx,_cy+6,_cx,_cy+10],fill=ORANGE); draw.line([_cx-1,_cy+7,_cx-1,_cy+10],fill=RED); draw.line([_cx+1,_cy+7,_cx+1,_cy+10],fill=RED)
         elif item_type=="candle_lantern": draw.arc([_cx-3,_cy-11,_cx+3,_cy-6],180,360,fill=(42,42,48,255),width=2); draw.line([_cx-3,_cy-9,_cx-3,_cy-7],fill=(42,42,48,255),width=1); draw.line([_cx+3,_cy-9,_cx+3,_cy-7],fill=(42,42,48,255),width=1); draw.rectangle([_cx-3,_cy-7,_cx+3,_cy-6],fill=(42,42,48,255)); draw.ellipse([_cx-4,_cy-6,_cx+4,_cy+5],fill=(155,208,232,185)); draw.ellipse([_cx-3,_cy-5,_cx-1,_cy-3],fill=(205,238,250,200)); draw.point([(_cx-4,_cy-5),(_cx+4,_cy-5),(_cx-4,_cy+4),(_cx+4,_cy+4)],fill=(42,42,48,255)); draw.ellipse([_cx-1,_cy-5,_cx+1,_cy-2],fill=(255,220,35,255)); draw.ellipse([_cx-2,_cy-3,_cx+2,_cy+1],fill=(238,105,28,255)); draw.ellipse([_cx-1,_cy,_cx+1,_cy+2],fill=(195,52,15,255)); draw.line([_cx,_cy+2,_cx,_cy+3],fill=(55,40,22,255),width=1); draw.rectangle([_cx-2,_cy+3,_cx+2,_cy+5],fill=(82,70,52,255)); draw.line([_cx-2,_cy+3,_cx+2,_cy+3],fill=(115,100,75,255),width=1); draw.rectangle([_cx-3,_cy+5,_cx+3,_cy+6],fill=(42,42,48,255)); draw.rectangle([_cx-3,_cy+6,_cx+3,_cy+8],fill=(42,42,48,255)); draw.rectangle([_cx-4,_cy+8,_cx+4,_cy+9],fill=(42,42,48,255))
@@ -528,13 +1229,13 @@ MOTION = {
 BLINK_FRAMES          = {4, 5}
 SURPRISED_BIG_FRAMES  = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}   # big eye stays 10 frames (≈83% of cycle)
 
-def make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval'):
+def make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval', shape='default'):
     """Generate alternation frame at 64×64 then resize ×8."""
     img64 = generate_octopus_image(
         body_rgb=body_rgb, mood=mood,
         eyewear=eyewear, headgear=headgear,
         item_r=item_r, item_l=item_l,
-        blush_style=blush_style,
+        blush_style=blush_style, shape=shape,
         size=64, scale=1
     ).convert('RGBA')
     d  = ImageDraw.Draw(img64)
@@ -562,11 +1263,11 @@ def make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_st
     return img64.resize((512, 512), Image.NEAREST)
 
 
-def make_wink_open_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval'):
+def make_wink_open_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval', shape='default'):
     """Wink open state: left eye shows as standard circle (prototype eye), right stays standard."""
     img64 = generate_octopus_image(
         body_rgb=body_rgb, mood='wink', eyewear=eyewear, headgear=headgear,
-        item_r=item_r, item_l=item_l, blush_style=blush_style, size=64, scale=1
+        item_r=item_r, item_l=item_l, blush_style=blush_style, shape=shape, size=64, scale=1
     ).convert('RGBA')
     d  = ImageDraw.Draw(img64)
     px = img64.load()
@@ -586,11 +1287,11 @@ def make_wink_open_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_styl
     return img64.resize((512, 512), Image.NEAREST)
 
 
-def make_wink_closed_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval'):
+def make_wink_closed_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval', shape='default'):
     """Wink closed state: left eye wink-closed with star sparkles (yellow sparkle pixels removed)."""
     img64 = generate_octopus_image(
         body_rgb=body_rgb, mood='wink', eyewear=eyewear, headgear=headgear,
-        item_r=item_r, item_l=item_l, blush_style=blush_style, size=64, scale=1
+        item_r=item_r, item_l=item_l, blush_style=blush_style, shape=shape, size=64, scale=1
     ).convert('RGBA')
     d  = ImageDraw.Draw(img64)
     px = img64.load()
@@ -610,11 +1311,11 @@ def make_wink_closed_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_st
     return Image.alpha_composite(img512, ov)
 
 
-def make_surprised_frame(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval'):
+def make_surprised_frame(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval', shape='default'):
     """Normal frames: standard eye (5×5); SURPRISED_BIG_FRAMES: big surprised eye (7×7)."""
     img64 = generate_octopus_image(
         body_rgb=body_rgb, mood='surprised', eyewear=eyewear, headgear=headgear,
-        item_r=item_r, item_l=item_l, blush_style=blush_style, size=64, scale=1
+        item_r=item_r, item_l=item_l, blush_style=blush_style, shape=shape, size=64, scale=1
     ).convert('RGBA')
     px = img64.load()
     d  = ImageDraw.Draw(img64)
@@ -634,7 +1335,7 @@ def make_surprised_frame(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_
     return img64.resize((512, 512), Image.NEAREST)
 
 
-def make_love_base_img(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval'):
+def make_love_base_img(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style='oval', shape='default'):
     """Generate love base at 64×64, draw pixel-art eye hearts, resize.
     fi drives heart size variation: small ↔ large alternates every 6 frames."""
 
@@ -661,7 +1362,7 @@ def make_love_base_img(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_st
 
     img64 = generate_octopus_image(
         body_rgb=body_rgb, mood='love', eyewear=eyewear, headgear=headgear,
-        item_r=item_r, item_l=item_l, blush_style=blush_style, size=64, scale=1
+        item_r=item_r, item_l=item_l, blush_style=blush_style, shape=shape, size=64, scale=1
     ).convert('RGBA')
     px = img64.load()
     d  = ImageDraw.Draw(img64)
@@ -1155,34 +1856,42 @@ def draw_overlay(img, mood, fi, nf, body_rgb, blush_style='oval', eyewear='none'
 BLINK_MOODS = {'base', 'happy'}
 
 def generate_frame(fi, mood, body_rgb, headgear='crown', eyewear='none',
-                   item_r='none', item_l='none', blush_style='oval'):
+                   item_r='none', item_l='none', blush_style='oval', shape='default'):
+    # Phase 4: resolve the shape/headgear → body_rgb override once, up-front, so every
+    # branch below (draw_overlay's erase-and-redraw steps, the make_*_frame helpers'
+    # own body_rgb-filled erase steps) uses the same overridden colour that
+    # generate_octopus_image() paints the body with — otherwise those branches would
+    # still see the caller's original body_rgb and paint a colour-mismatched patch
+    # over the ears/horns region (confirmed via actual frame rendering).
+    _, _, _, body_rgb = resolve_shape(headgear, shape, body_rgb)
+
     t     = fi / NFRAMES
     phase = t * 2 * _PI
     bob_amp, stretch_range, bob_freq = MOTION[mood]
 
     # ── 1. Base image ──────────────────────────────────────────────────────
     if mood == 'happy' and fi in {0, 1, 2}:
-        img = make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+        img = make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
 
     elif mood in BLINK_MOODS and mood != 'happy' and fi in BLINK_FRAMES:
-        img = make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+        img = make_blink_frame(mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
     elif mood == 'wink':
         if fi in BLINK_FRAMES:
-            img = make_wink_closed_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+            img = make_wink_closed_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
         else:
-            img = make_wink_open_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+            img = make_wink_open_frame(body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
     elif mood == 'love':
-        img = make_love_base_img(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+        img = make_love_base_img(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
         img = draw_overlay(img, mood, fi, NFRAMES, body_rgb, blush_style, eyewear)
     elif mood == 'surprised':
-        img = make_surprised_frame(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+        img = make_surprised_frame(fi, body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
     elif mood in ('sleepy', 'sleeping'):
         # Use base mood so overlay can replace eyes with down-arc
         img = generate_octopus_image(
             body_rgb=body_rgb, mood='base',
             eyewear=eyewear, headgear=headgear,
             item_r=item_r, item_l=item_l,
-            blush_style=blush_style,
+            blush_style=blush_style, shape=shape,
             size=64, scale=SCALE
         ).convert('RGBA')
         img = draw_overlay(img, mood, fi, NFRAMES, body_rgb, blush_style, eyewear)
@@ -1192,7 +1901,7 @@ def generate_frame(fi, mood, body_rgb, headgear='crown', eyewear='none',
             body_rgb=body_rgb, mood='base',
             eyewear='none', headgear=headgear,
             item_r=item_r, item_l=item_l,
-            blush_style=blush_style,
+            blush_style=blush_style, shape=shape,
             size=64, scale=SCALE
         ).convert('RGBA')
         img = draw_overlay(img, mood, fi, NFRAMES, body_rgb, blush_style, 'none')
@@ -1202,7 +1911,7 @@ def generate_frame(fi, mood, body_rgb, headgear='crown', eyewear='none',
             body_rgb=body_rgb, mood='base',
             eyewear=eyewear, headgear=headgear,
             item_r=item_r, item_l=item_l,
-            blush_style=blush_style,
+            blush_style=blush_style, shape=shape,
             size=64, scale=SCALE
         ).convert('RGBA')
         img = draw_overlay(img, mood, fi, NFRAMES, body_rgb, blush_style, eyewear)
@@ -1211,10 +1920,17 @@ def generate_frame(fi, mood, body_rgb, headgear='crown', eyewear='none',
             body_rgb=body_rgb, mood=mood,
             eyewear=eyewear, headgear=headgear,
             item_r=item_r, item_l=item_l,
-            blush_style=blush_style,
+            blush_style=blush_style, shape=shape,
             size=64, scale=SCALE
         ).convert('RGBA')
         img = draw_overlay(img, mood, fi, NFRAMES, body_rgb, blush_style, eyewear)
+
+    # The facial overlay (blush, sweat drops, eyes...) is composited on top of the finished base image, so it covers the scarf on the neck; angry/embarrassed also erase the blush area in the steps above, taking the top edge of the scarf with it.
+    # The scarf belongs above the blush (that is how the base image draws it): redraw the scarf last.
+    if mood in ('angry', 'embarrassed') and headgear.startswith(('mage_scarf_', 'mage_set_')):
+        sc64 = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
+        _draw_mage_scarf(ImageDraw.Draw(sc64), headgear.rsplit('_', 1)[1])
+        img.alpha_composite(sc64.resize((512, 512), Image.NEAREST))
 
     # ── 2. Vertical bob + tentacle stretch (vertical stretch, no horizontal sway) ──
     if mood == 'angry':
@@ -1239,11 +1955,11 @@ ALL_MOODS = [
 def generate_sticker(mood, body_rgb=(130,80,200), headgear='crown',
                      eyewear='none', item_r='none', item_l='none',
                      frame_dir='/tmp/octo_v5_frames', out_webm='/tmp/octo_v5.webm',
-                     fps=None, blush_style='oval'):
+                     fps=None, blush_style='oval', shape='default'):
     actual_fps = fps if fps is not None else FPS
     os.makedirs(frame_dir, exist_ok=True)
     for fi in range(NFRAMES):
-        frame = generate_frame(fi, mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style)
+        frame = generate_frame(fi, mood, body_rgb, headgear, eyewear, item_r, item_l, blush_style, shape)
         frame.save(f'{frame_dir}/frame_{fi:03d}.png')
 
     subprocess.run([
@@ -1283,6 +1999,8 @@ def _scan_option_ids(var_name):
     return ['none'] + seen
 
 HEADGEAR_OPTS = _scan_option_ids('headgear')
+# Bloom headgear (bloom_*) is matched with startswith, so the scan above cannot find it; add it to the option list here
+HEADGEAR_OPTS += [f'bloom_{k}' for k in _BLOOM_KINDS if f'bloom_{k}' not in HEADGEAR_OPTS]
 
 EYEWEAR_OPTS  = ['none','glasses','round_glasses','monocle','monocle_left']
 
@@ -1322,6 +2040,7 @@ def generate_sticker(
     blush_style= 'oval',
     out_webm   = None,
     fps        = None,
+    shape      = 'default',
 ) -> str:
     """Generate a single animated webm sticker and return the output path."""
     if out_webm is None:
@@ -1329,7 +2048,7 @@ def generate_sticker(
     _anim_gen(
         mood=mood, body_rgb=body_rgb, headgear=headgear,
         eyewear=eyewear, item_r=item_r, item_l=item_l,
-        blush_style=blush_style,
+        blush_style=blush_style, shape=shape,
         frame_dir=f'/tmp/octo_v2_frames_{mood}_{os.getpid()}',
         out_webm=out_webm, fps=fps,
     )
@@ -1346,6 +2065,7 @@ def generate_all(
     blush_style= 'oval',
     fps        = None,
     verbose    = True,
+    shape      = 'default',
 ) -> dict:
     """Generate all moods to out_dir. Returns dict {mood: webm_path}."""
     os.makedirs(out_dir, exist_ok=True)
@@ -1357,12 +2077,146 @@ def generate_all(
         generate_sticker(
             mood=mood, body_rgb=body_rgb, headgear=headgear,
             eyewear=eyewear, item_r=item_r, item_l=item_l,
-            blush_style=blush_style, out_webm=out, fps=fps,
+            blush_style=blush_style, out_webm=out, fps=fps, shape=shape,
         )
         if verbose:
             print(f' {os.path.getsize(out)/1024:.1f} KB')
         results[mood] = os.path.abspath(out)
     return results
+
+
+# ── Shared by stage one/two: CPU limit, packaging ───────────────────────────────────────────────
+
+def _pin_to_one_cpu():
+    """The generator process (any Agent, stage one and stage two) is always pinned to the same CPU, and child processes (ffmpeg) inherit it.
+    One VM may have several Agents creating avatars at the same time; pinning them all to one CPU means that however many run at once, total generation usage structurally never exceeds 1 core."""
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+        os.sched_setaffinity(0, {cpus[-1]})
+    except (AttributeError, OSError):
+        pass
+
+
+def _zip_files(archive_files):
+    zip_io = io.BytesIO()
+    with zipfile.ZipFile(zip_io, 'w', zipfile.ZIP_DEFLATED) as z:
+        for arcname, data in archive_files.items():
+            z.writestr(arcname, data)
+    return zip_io.getvalue()
+
+
+STAGE_ABORT_FLAG = '.avatar_abort'     # the router's abort flag (under agent_home); the background process terminates itself when it sees it
+STAGE_TICKET_ENV = 'OCTO_STAGE_TICKET'   # the resume ticket is passed to the background process via an environment variable (not on the command line, so others on the same machine cannot see it with ps)
+
+
+def _spawn_stage2(agent_home, body_rgb, eyewear, headgear, item_r, item_l, blush_style, has_gold, fps, shape, ticket):
+    """Start the background process that generates the feed/play assets. Detached from the Agent's tool call: new session, stdin empty, output redirected to a log file
+    (if it inherited the tool call's output pipe, the Agent's command would wait until the background work finished before returning)."""
+    cmd = [sys.executable, os.path.abspath(__file__), '--stage2',
+           '--color', *[str(int(c)) for c in body_rgb], '--eyewear', eyewear, '--headgear', headgear,
+           '--item_r', item_r, '--item_l', item_l, '--blush_style', blush_style, '--shape', shape]
+    if has_gold:
+        cmd.append('--gold')
+    if fps is not None:
+        cmd += ['--fps', str(fps)]
+    env = dict(os.environ)
+    env[STAGE_TICKET_ENV] = ticket
+    log_path = os.path.join(agent_home, '.avatar_stage2.log')
+    with open(log_path, 'w') as log:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         start_new_session=True, close_fds=True, env=env, cwd=os.getcwd())
+
+
+def _post_stage_batch(url, agent_name, ticket, zip_bytes, final):
+    """Upload one batch. Returns 'ok' / 'abort' (ticket invalid or superseded by a newer round, end silently) / 'fail' (transient error, still failing after retries)."""
+    data = {'agent_name': agent_name, 'ticket': ticket, 'final': '1' if final else '0'}
+    for attempt in range(3):
+        try:
+            resp = requests.post(url, files={'archive': ('batch.zip', zip_bytes, 'application/zip')}, data=data, timeout=30)
+            if resp.status_code == 200:
+                return 'ok'
+            if resp.status_code in (400, 401, 403, 404, 409):
+                print(f'  ✖ Router rejected the batch: {resp.status_code} {resp.text[:120]}', flush=True)
+                return 'abort'
+            print(f'  ⚠️ Router responded {resp.status_code}, retrying...', flush=True)
+        except Exception as e:
+            print(f'  ⚠️ Connection failed ({e}), retrying...', flush=True)
+        time.sleep(5 * (attempt + 1))
+    return 'fail'
+
+
+def _abort_watchdog(flag_path):
+    """When the abort flag written by the router is detected: delete the flag first, then kill the whole process group (including the ffmpeg child processes)."""
+    import signal
+    while True:
+        time.sleep(1)
+        if os.path.exists(flag_path):
+            try:
+                os.remove(flag_path)
+            except OSError:
+                pass
+            if os.getpgid(0) == os.getpid():  # only kill the group for the independent session started by _spawn_stage2, to avoid killing the shell when run by hand
+                os.killpg(os.getpgid(0), signal.SIGKILL)
+            os._exit(1)
+
+
+def run_stage2(body_rgb, eyewear, headgear, item_r, item_l, blush_style, has_gold, fps, shape):
+    """Stage two (background): using the actual avatar as the base, call the feed and play generators in turn and upload in batches, one object per batch (the object alone + each expression overlaid).
+    Very low priority (nice 19) and pinned to the same CPU as stage one; each object is usable once its batch lands."""
+    import resource
+    ticket = os.environ.get(STAGE_TICKET_ENV, '')
+    if not ticket:
+        print('Missing resume ticket, exiting.')
+        sys.exit(1)
+    _pin_to_one_cpu()
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    agent_name, agent_home = _get_agent_info_cwd()
+    global CURRENT_HAS_GOLD
+    CURRENT_HAS_GOLD = has_gold
+    abort_flag = os.path.join(agent_home, STAGE_ABORT_FLAG)
+    try:
+        os.remove(abort_flag)  # clear a leftover flag from the previous round that nobody consumed
+    except OSError:
+        pass
+    import threading
+    threading.Thread(target=_abort_watchdog, args=(abort_flag,), daemon=True).start()
+    try:
+        import octo_items
+        import octo_generator_feed as feed_gen
+        import octo_generator_play as play_gen
+    except ImportError as e:
+        print(f'Feed/play generator modules not found ({e}), exiting.')
+        return
+
+    def base_frame_fn(fi, mood):
+        return generate_frame(fi, mood, body_rgb, headgear=headgear, eyewear=eyewear,
+                              item_r=item_r, item_l=item_l, blush_style=blush_style, shape=shape)
+
+    jobs = [(kind, build, item_id)
+            for kind, build in (('feed', feed_gen.build_feed_files), ('play', play_gen.build_play_files))
+            for item_id in octo_items.IDS[kind]]
+    url = f'http://127.0.0.1:{_get_router_port(agent_home)}/api/internal/avatar/stage'
+    t_start = time.time()
+
+    def cpu_seconds():
+        t = os.times()
+        return t.user + t.system + t.children_user + t.children_system
+
+    for n, (kind, build, item_id) in enumerate(jobs, 1):
+        t0, c0 = time.time(), cpu_seconds()
+        wanted = {octo_items.item_rel(kind, item_id)} | {octo_items.overlay_rel(kind, item_id, m) for m in octo_items.MOODS}
+        files = build(base_frame_fn, NFRAMES, verbose=False, wanted=wanted)
+        result = _post_stage_batch(url, agent_name, ticket, _zip_files(files), final=(n == len(jobs)))
+        print(f'[stage2] {n}/{len(jobs)} {kind}/{item_id}: wall {time.time() - t0:.1f}s cpu {cpu_seconds() - c0:.1f}s -> {result}', flush=True)
+        if result != 'ok':
+            print('[stage2] Aborted.', flush=True)
+            return
+    rss_self = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    rss_child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024
+    print(f'[stage2] All done: wall {time.time() - t_start:.1f}s cpu {cpu_seconds():.1f}s maxrss self {rss_self}MB child {rss_child}MB', flush=True)
 
 
 def generate_all_avatars(
@@ -1375,12 +2229,13 @@ def generate_all_avatars(
     has_gold   = False,
     token      = '',
     fps        = None,
+    shape      = 'default',
 ):
     """
-    Generate all moods as WebM, pack into ZIP, then deploy (mirrors v1 flow):
-      - First-blood (no avatar/base.webm): extract ZIP to local avatar/ dir
-      - Has avatar: POST ZIP to router /api/internal/avatar/update with token
+    Stage one: generate base + all expression WebMs, pack them into a ZIP and upload to the router /api/internal/avatar/update with the Token.
+    Stage two: once the router returns a resume ticket, a background process (--stage2) generates and uploads the feed/play assets in batches; this function does not wait and returns immediately.
     """
+    _pin_to_one_cpu()
     agent_name, agent_home = _get_agent_info_cwd()
 
     archive_files = {}
@@ -1394,7 +2249,7 @@ def generate_all_avatars(
         generate_sticker(
             mood=mood, body_rgb=body_rgb, headgear=headgear,
             eyewear=eyewear, item_r=item_r, item_l=item_l,
-            blush_style=blush_style, out_webm=tmp_out, fps=fps,
+            blush_style=blush_style, out_webm=tmp_out, fps=fps, shape=shape,
         )
         with open(tmp_out, 'rb') as f:
             data = f.read()
@@ -1404,12 +2259,8 @@ def generate_all_avatars(
         archive_files[arcname] = data
         print(f' {len(data)//1024} KB → {arcname}')
 
-    # Pack into ZIP in memory
-    zip_io = io.BytesIO()
-    with zipfile.ZipFile(zip_io, 'w', zipfile.ZIP_DEFLATED) as z:
-        for arcname, data in archive_files.items():
-            z.writestr(arcname, data)
-    zip_bytes = zip_io.getvalue()
+    # Stage one contains only base + expressions; the feed/play assets are generated and uploaded batch by batch by stage two in the background (see run_stage2)
+    zip_bytes = _zip_files(archive_files)
 
     router_port = _get_router_port(agent_home)
     url   = f'http://127.0.0.1:{router_port}/api/internal/avatar/update'
@@ -1417,14 +2268,27 @@ def generate_all_avatars(
     data  = {'agent_name': agent_name, 'token': token}
     try:
         resp = requests.post(url, files=files, data=data, timeout=30)
-        if resp.status_code == 200:
-            print('✅ [Generator v2] Avatar updated and synced successfully.')
-        else:
-            print(f'❌ [Generator v2] Router rejected update: {resp.status_code} - {resp.text}')
-            sys.exit(1)
     except Exception as e:
         print(f'❌ [Generator v2] Failed to connect to Router: {e}')
         sys.exit(1)
+    if resp.status_code != 200:
+        print(f'❌ [Generator v2] Router rejected update: {resp.status_code} - {resp.text}')
+        sys.exit(1)
+    print('✅ [Generator v2] Expressions updated and synced successfully.')
+
+    # After stage one succeeds, the Router issues a "resume ticket" (it can only write food/ and toy/); stage two uses it to upload the feed/play assets in batches
+    try:
+        ticket = resp.json().get('stage_ticket', '')
+    except Exception:
+        ticket = ''
+    if not ticket:
+        print('  (Router issued no resume ticket; feed/play assets will not be generated)')
+        return
+    try:
+        _spawn_stage2(agent_home, body_rgb, eyewear, headgear, item_r, item_l, blush_style, has_gold, fps, shape, ticket)
+        print('✅ [Generator v2] Feed/play assets will finish in the background; no need to wait, do not run this again.')
+    except Exception as e:
+        print(f'⚠️ [Generator v2] Failed to start background asset generation: {e}')
 
 
 # ── CLI (mirrors v1 interface) ────────────────────────────────────────────────
@@ -1437,7 +2301,7 @@ if __name__ == '__main__':
     parser.add_argument('--eyewear',     default='none',
                         help=f'Eyewear: {", ".join(EYEWEAR_OPTS)}')
     parser.add_argument('--headgear',    default='none',
-                        help=f'Headgear: {", ".join(HEADGEAR_OPTS)}')
+                        help=f'Headgear (or shape style key when --shape is cat/devil): {", ".join(HEADGEAR_OPTS)}')
     parser.add_argument('--item_r',      default='none',
                         help=f'Right-hand item: {", ".join(ITEM_OPTS)}')
     parser.add_argument('--item_l',      default='none',
@@ -1446,12 +2310,35 @@ if __name__ == '__main__':
                         help='Enable gold accent (reserved, mirrors v1 flag)')
     parser.add_argument('--blush_style', default='oval',
                         help=f'Blush style: {", ".join(BLUSH_STYLES)}')
+    parser.add_argument('--shape',       default='default', choices=SHAPE_OPTS,
+                        help="Body shape series (Phase 4): 'default' uses --headgear normally; "
+                             "'cat'/'devil' reinterpret --headgear as the ear/horn style key "
+                             "(cat families: cat_round_/cat_classic_/cat_mecha_/cat_crystal_/cat_fairy_ + colour, "
+                             f"e.g. cat_round_black, cat_fairy_calico; plus {', '.join(CAT_STARRY_STYLES)}; "
+                             f"devil styles: {', '.join(DEVIL_BODY_COLOR_MAP.keys())})")
     parser.add_argument('--token',       default='',
                         help='Router auth token for avatar update')
     parser.add_argument('--fps',         default=None, type=int,
                         help='Animation FPS (default: 10)')
+    parser.add_argument('--stage2',      action='store_true',
+                        help='Internal: background stage that generates the feed/play assets in batches '
+                             '(started by the generator itself; do not run manually)')
 
     args = parser.parse_args()
+
+    if args.stage2:
+        run_stage2(
+            body_rgb    = tuple(args.color),
+            eyewear     = args.eyewear,
+            headgear    = args.headgear,
+            item_r      = args.item_r,
+            item_l      = args.item_l,
+            blush_style = args.blush_style,
+            has_gold    = args.gold,
+            fps         = args.fps,
+            shape       = args.shape,
+        )
+        sys.exit(0)
 
     generate_all_avatars(
         body_rgb    = tuple(args.color),
@@ -1463,4 +2350,5 @@ if __name__ == '__main__':
         has_gold    = args.gold,
         token       = args.token,
         fps         = args.fps,
+        shape       = args.shape,
     )

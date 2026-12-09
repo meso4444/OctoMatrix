@@ -70,7 +70,10 @@ def setup_agent_dirs(agent_config, script_dir):
         'octo_cyberbrain/ghost', 
         'octo_cyberbrain/shell', 
         'avatar', 
-        'avatar/emojis'
+        'avatar/emojis',
+        'avatar/food',
+        'avatar/toy',
+        'avatar_state'
     ]
     
     # Create main directory and assign permissions
@@ -81,7 +84,7 @@ def setup_agent_dirs(agent_config, script_dir):
     for d in subdirs:
         path = os.path.join(home, d)
         os.makedirs(path, exist_ok=True)
-        if d in ['avatar', 'avatar/emojis']:
+        if d in ['avatar', 'avatar/emojis', 'avatar/food', 'avatar/toy', 'avatar_state']:
             subprocess.run(['chmod', '755', path], check=False)
         elif d == 'downloads_temp':
             # No sticky bit: files downloaded by the telegram/discord/slack
@@ -106,13 +109,26 @@ def setup_agent_dirs(agent_config, script_dir):
         ('tools/notification/matrix_notifier.py', 'matrix_notifier.py'),
         ('tools/notification/agent_intercom.py', 'agent_intercom.py'),
         ('tools/awake/awake_task_manager.py', 'awake_task_manager.py'),
-        ('tools/avatar/octo_generator.py', 'octo_generator.py')
+        ('tools/avatar/octo_generator.py', 'octo_generator.py'),
+        ('tools/avatar/octo_generator_feed.py', 'octo_generator_feed.py'),
+        ('tools/avatar/octo_generator_play.py', 'octo_generator_play.py'),
+        ('tools/avatar/octo_item_engine.py', 'octo_item_engine.py')
     ]
     for src_rel, dst_name in tools_to_copy:
         src = os.path.join(script_dir, src_rel)
         dst = os.path.join(home, 'toolbox', dst_name)
         if os.path.exists(src):
             safe_copy(src, dst, script_dir)
+
+    # Standard feed/play item modules (one per item), loaded by octo_generator_feed.py / octo_generator_play.py
+    items_src = os.path.join(script_dir, 'tools', 'avatar', 'octo_items')
+    if os.path.isdir(items_src):
+        items_dst = os.path.join(home, 'toolbox', 'octo_items')
+        os.makedirs(items_dst, exist_ok=True)
+        subprocess.run(['chmod', '755', items_dst], check=False)
+        for item_file in sorted(os.listdir(items_src)):
+            if item_file.endswith('.py'):
+                safe_copy(os.path.join(items_src, item_file), os.path.join(items_dst, item_file), script_dir)
 
     rule_files_to_copy = ['agent_home_rules.md', 'AGENT_PROTOCOL.md', 'agent_rule_gen_template.txt']
     for rule_file in rule_files_to_copy:
