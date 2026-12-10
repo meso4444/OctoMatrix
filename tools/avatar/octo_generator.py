@@ -2058,7 +2058,7 @@ def _scan_option_ids(var_name):
     """Derive a flat option-ID list (for --help text / doc generation) straight from
     this file's own `{var_name} == "..."` elif branches, so HEADGEAR_OPTS/ITEM_OPTS can
     never silently drift out of sync with the real drawing logic the way a separately
-    hand-maintained list did in the past (sumikko's headgear/item_type update once
+    hand-maintained list did in the past (an earlier headgear/item_type update once
     landed without these lists being updated alongside it)."""
     with open(__file__, encoding='utf-8') as f:
         src = f.read()
