@@ -707,6 +707,15 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
     # 冪等的安全網，供直接呼叫 generate_octopus_image() 的呼叫端使用。)
     cat_ear_version, cat_ear_style, devil_style, body_rgb = resolve_shape(headgear, shape, body_rgb)
 
+    def _beanie(dome, cuff, pom, stripes=(), stripe_c=None, zig=None, dots=()):
+        draw.chord([23,8,41,26],start=180,end=0,fill=dome)
+        for _y in stripes:
+            _hw=int(9*math.sqrt(max(0,1-((_y-17)/9.0)**2))); draw.line([32-_hw,_y,32+_hw,_y],fill=stripe_c)
+        if zig:
+            for _x in range(26,39): px[_x,12+((_x//2)%2)]=zig
+        for _dx,_dy in dots: px[_dx,_dy]=W
+        draw.rectangle([22,17,42,20],fill=cuff); [px.__setitem__((_x,18),(225,225,230,255)) for _x in range(23,42,3)]
+        draw.ellipse([29,3,35,9],fill=pom); px[31,5]=(235,235,240,255)
     body_color = (*body_rgb, 255)
     _is_gold = has_gold or globals().get('CURRENT_HAS_GOLD', False)
     for y in range(size):
@@ -828,6 +837,26 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
     elif headgear == "jester":       draw.rectangle([20,16,44,19],fill=GOLD); draw.chord([22,9,42,21],start=180,end=0,fill=RED); draw.polygon([(32,19),(32,11),(37,9),(42,11),(42,19)],fill=BLUE); draw.polygon([(20,15),(26,15),(14,23),(10,23)],fill=RED); draw.polygon([(38,15),(44,15),(54,23),(50,23)],fill=BLUE); draw.ellipse([7,21,14,28],fill=GOLD); draw.ellipse([50,21,57,28],fill=GOLD)
     elif headgear == "sombrero":     draw.ellipse([14,16,50,20],fill=GREEN); draw.polygon([(26,16),(32,6),(38,16)],fill=GREEN); draw.line([28,14,36,14],fill=RED); [[draw.line([x,20,x,21],fill=YELLOW,width=1),draw.point((x,22),fill=ORANGE)] for x in range(15,50,4)]
     elif headgear == "santa":        draw.polygon([(24,18),(32,6),(40,18)],fill=RED); draw.ellipse([30,4,34,8],fill=W); draw.rectangle([22,16,42,20],fill=W)
+    elif headgear == "reindeer_antlers":
+        _ac=(130,85,45,255)
+        for _sx in (1,-1):
+            _x=lambda v,_sx=_sx: 32+_sx*(v-32)
+            draw.line([_x(26),21,_x(23),9],fill=_ac,width=2)
+            draw.line([_x(24),14,_x(19),11],fill=_ac,width=1)
+            draw.line([_x(23),10,_x(20),6],fill=_ac,width=1)
+    elif headgear == "xmas_tree_hat":
+        _tg=(34,139,75,255)
+        draw.polygon([(22,19),(32,7),(42,19)],fill=_tg); draw.polygon([(25,14),(32,5),(39,14)],fill=(46,170,95,255)); draw.rectangle([22,18,42,20],fill=(110,70,35,255))
+        px[28,16]=RED; px[35,13]=YELLOW; px[31,10]=RED; px[37,17]=YELLOW
+        draw.polygon([(32,1),(33,3),(35,3),(33,5),(34,7),(32,6),(30,7),(31,5),(29,3),(31,3)],fill=GOLD)
+    elif headgear == "pompom_beanie":
+        draw.chord([23,8,41,26],start=180,end=0,fill=RED); draw.line([26,13,38,13],fill=GREEN,width=1); draw.line([24,16,40,16],fill=W,width=1)
+        draw.rectangle([22,17,42,20],fill=W); [px.__setitem__((_x,18),(225,225,230,255)) for _x in range(23,42,3)]
+        draw.ellipse([29,3,35,9],fill=W); px[31,5]=(225,225,230,255)
+    elif headgear == "pompom_beanie_green": _beanie((40,150,85,255),W,RED,stripes=(13,),stripe_c=RED)
+    elif headgear == "pompom_beanie_stripe": _beanie(RED,(34,139,75,255),W,stripes=(11,14),stripe_c=W)
+    elif headgear == "pompom_beanie_nordic": _beanie((45,60,110,255),RED,W,zig=W,dots=((28,15),(32,15),(36,15)))
+    elif headgear == "pompom_beanie_pink": _beanie((255,170,190,255),W,W,dots=((28,12),(35,14),(31,10)))
 
     elif headgear == "traffic_cone": draw.polygon([(26,18),(32,6),(38,18)],fill=ORANGE); draw.line([28,14,36,14],fill=W); draw.line([29,10,35,10],fill=W)
     elif headgear == "apple":        draw.ellipse([26,10,38,20],fill=RED); draw.line([32,10,32,8],fill=BROWN); draw.ellipse([32,8,36,10],fill=GREEN)
@@ -935,6 +964,47 @@ def generate_octopus_image(body_rgb=(150, 150, 150),
         elif item_type=="compass":       draw.ellipse([_cx-5,_cy-5,_cx+5,_cy+5],outline=GOLD,width=2); draw.polygon([(_cx-2,_cy),(_cx+2,_cy),(_cx,_cy-4)],fill=RED); draw.polygon([(_cx-2,_cy),(_cx+2,_cy),(_cx,_cy+4)],fill=SILVER)
         elif item_type=="medal":         draw.polygon([(_cx-3,_cy-8),(_cx+3,_cy-8),(_cx+2,_cy-2),(_cx-2,_cy-2)],fill=BLUE); [px.__setitem__((_cx,y),(180,150,30,255)) for y in range(_cy-7,_cy-1)]; draw.rectangle([_cx-3,_cy-9,_cx+3,_cy-8],fill=(180,150,30,255)); draw.ellipse([_cx-4,_cy-2,_cx+4,_cy+5],fill=GOLD,outline=(180,150,30,255)); draw.ellipse([_cx-2,_cy,_cx+2,_cy+3],fill=(255,240,120,255)); px.__setitem__((_cx,_cy+1),(255,255,255,255))
         elif item_type=="medal_star":    draw.line([_cx-2,_cy-8,_cx,_cy-2],fill=RED,width=2); draw.line([_cx+2,_cy-8,_cx,_cy-2],fill=BLUE,width=2); draw.ellipse([_cx-4,_cy-2,_cx+4,_cy+6],fill=GOLD,outline=B); px.__setitem__((_cx,_cy-1),W); px.__setitem__((_cx-2,_cy+1),W); px.__setitem__((_cx-1,_cy+1),W); px.__setitem__((_cx,_cy+1),W); px.__setitem__((_cx+1,_cy+1),W); px.__setitem__((_cx+2,_cy+1),W); px.__setitem__((_cx-1,_cy+3),W); px.__setitem__((_cx+1,_cy+3),W); px.__setitem__((_cx,_cy+4),W)
+        elif item_type=="candy_cane":
+            _d=1 if side=='r' else -1
+            _path=[(_cx-1,_cy+6-_k) for _k in range(0,11)]
+            _hxc=_cx-1+_d*3.5; _hyc=_cy-4.5
+            for _k in range(1,11):
+                _a=math.pi*_k/10.0
+                _path.append((round(_hxc-_d*3.5*math.cos(_a)),round(_hyc-3.5*math.sin(_a))))
+            _seen=[]
+            for _pt in _path:
+                if _pt not in _seen: _seen.append(_pt)
+            for _px,_py in _seen: draw.rectangle([_px-1,_py-1,_px+2,_py+2],fill=(185,60,70,255))
+            for _n,(_px,_py) in enumerate(_seen):
+                draw.rectangle([_px,_py,_px+1,_py+1],fill=RED if (_n//3)%2==0 else W)
+        elif item_type=="wreath":
+            draw.ellipse([_cx-6,_cy-6,_cx+6,_cy+6],outline=(34,139,75,255),width=3); draw.ellipse([_cx-4,_cy-4,_cx+4,_cy+4],outline=(46,170,95,255),width=1)
+            px[_cx-5,_cy-1]=RED; px[_cx+4,_cy-4]=RED; px[_cx+5,_cy+2]=RED; px[_cx-3,_cy-5]=RED
+            draw.polygon([(_cx,_cy+5),(_cx-4,_cy+3),(_cx-4,_cy+8)],fill=RED); draw.polygon([(_cx,_cy+5),(_cx+4,_cy+3),(_cx+4,_cy+8)],fill=RED); draw.ellipse([_cx-1,_cy+4,_cx+1,_cy+6],fill=(200,40,40,255))
+        elif item_type=="tree_star":
+            draw.line([_cx,_cy-1,_cx,_cy+9],fill=BROWN,width=1)
+            _pts=[]
+            for _k in range(10):
+                _r=6 if _k%2==0 else 2.6; _a=-math.pi/2+_k*math.pi/5
+                _pts.append((_cx+_r*math.cos(_a),_cy-6+_r*math.sin(_a)))
+            draw.polygon(_pts,fill=GOLD,outline=(230,170,0,255)); px[_cx,_cy-7]=W
+        elif item_type=="xmas_stocking":
+            _d=1 if side=='r' else -1; _dk=(150,30,40,255); _gy=(190,195,205,255)
+            def _rx(a,b,y0,y1,**kw):
+                _l,_r=sorted((_cx+_d*a,_cx+_d*b)); draw.rectangle([_l,y0,_r,y1],**kw)
+            def _ex(a,b,y0,y1,**kw):
+                _l,_r=sorted((_cx+_d*a,_cx+_d*b)); draw.ellipse([_l,y0,_r,y1],**kw)
+            _rx(-3,3,_cy+1,_cy+6,fill=RED); _ex(-1,9,_cy-1,_cy+6,fill=RED); _rx(-3,2,_cy-6,_cy+3,fill=RED)
+            _rx(-2,1,_cy+1,_cy+5,fill=RED); _rx(-2,5,_cy+2,_cy+5,fill=RED)
+            _rx(-4,3,_cy-8,_cy-5,fill=W); px[_cx+_d*-2,_cy-7]=_gy; px[_cx+_d*2,_cy-7]=_gy
+            _ex(6,9,_cy+1,_cy+5,fill=W); px[_cx+_d*-2,_cy+5]=GREEN; px[_cx,_cy-2]=GREEN; px[_cx+_d*1,_cy]=GOLD
+            px[_cx,_cy-9]=GOLD
+        elif item_type=="gingerbread":
+            _gc=(176,110,60,255); _gd=(120,70,30,255)
+            draw.ellipse([_cx-3,_cy-9,_cx+3,_cy-3],fill=_gc,outline=_gd); draw.rectangle([_cx-3,_cy-3,_cx+3,_cy+3],fill=_gc)
+            draw.rectangle([_cx-7,_cy-3,_cx+7,_cy-1],fill=_gc); draw.rectangle([_cx-3,_cy+3,_cx-1,_cy+8],fill=_gc); draw.rectangle([_cx+1,_cy+3,_cx+3,_cy+8],fill=_gc)
+            px[_cx-1,_cy-6]=W; px[_cx+1,_cy-6]=W; px[_cx,_cy]=RED; px[_cx,_cy+2]=GREEN
+            px[_cx-7,_cy-2]=W; px[_cx+7,_cy-2]=W; px[_cx-3,_cy+8]=W; px[_cx+3,_cy+8]=W
         elif item_type=="bell":          draw.rectangle([_cx-1,_cy-2,_cx+1,_cy+2],fill=BROWN); draw.polygon([(_cx-4,_cy+8),(_cx+4,_cy+8),(_cx+2,_cy+2),(_cx-2,_cy+2)],fill=GOLD,outline=B); draw.point([_cx,_cy+9],fill=B)
         elif item_type=="baguette":      draw.ellipse([_cx-2,_cy-8,_cx+2,_cy+8],fill=TAN); draw.line([_cx-1,_cy-4,_cx+1,_cy-2],fill=BROWN); draw.line([_cx-1,_cy+2,_cx+1,_cy+4],fill=BROWN)
         elif item_type=="coffee_cup":   draw.rectangle([_cx-4,_cy-5,_cx+3,_cy+5],fill=(245,235,210,255),outline=B); draw.rectangle([_cx-3,_cy-4,_cx+2,_cy-3],fill=(90,55,30,255)); draw.arc([_cx+2,_cy-2,_cx+6,_cy+2],start=270,end=90,fill=B,width=1); draw.line([_cx-4,_cy+1,_cx+3,_cy+1],fill=(200,190,180,255),width=1)

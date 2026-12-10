@@ -47,17 +47,17 @@ python3 toolbox/octo_generator.py --color 41 128 185 --headgear grad --eyewear m
 
 > `HEADGEAR_OPTS` / `ITEM_OPTS` 現在是由 `_scan_option_ids()` 動態從程式碼原始碼掃描產生，不再是手動維護的寫死清單，因此執行 `--help` 看到的選項一定跟下方清單、跟實際程式邏輯完全同步。
 
-### 1. 持物 ID (76 款，`--item_r` / `--item_l` 共用)
-`alarm_clock`, `alarm_clock_red`, `alarm_clock_yellow`, `axe`, `baguette`, `balloon`, `battery`, `bell`, `book`, `book_blue`, `book_magic`, `book_pink`, `bouquet_green`, `bouquet_kraft`, `bouquet_lavender`, `bow`, `brush_a`, `burger`, `cake`, `camera_a`, `camera_b`, `camera_c`, `candle_lantern`, `candy`, `candy_blue`, `candy_orange`, `candy_pink`, `candy_purple`, `candy_yellow`, `chinese_lantern`, `coffee_cup`, `compass`, `crystal_ball`, `donut_a`, `donut_b`, `donut_c`, `drumstick`, `duck`, `dumbbell`, `fan_a`, `fan_b`, `fan_c`, `flower`, `gameboy`, `gift_box_blue`, `gift_box_purple`, `gift_box_red`, `guitar`, `handbag_a`, `handbag_b`, `handbag_c`, `ice_cream`, `journal`, `key`, `laptop`, `letter`, `lollipop`, `magnifier`, `medal`, `medal_star`, `microphone`, `onigiri`, `plant_cactus`, `plant_leaf`, `potion_green`, `potion_purple`, `potion_red`, `shield`, `smartphone`, `spear`, `switch`, `sword`, `telescope`, `textbook`, `umbrella`, `wand`
+### 1. 持物 ID (81 款，`--item_r` / `--item_l` 共用)
+`alarm_clock`, `alarm_clock_red`, `alarm_clock_yellow`, `axe`, `baguette`, `balloon`, `battery`, `bell`, `book`, `book_blue`, `book_magic`, `book_pink`, `bouquet_green`, `bouquet_kraft`, `bouquet_lavender`, `bow`, `brush_a`, `burger`, `cake`, `camera_a`, `camera_b`, `camera_c`, `candle_lantern`, `candy`, `candy_blue`, `candy_cane`, `candy_orange`, `candy_pink`, `candy_purple`, `candy_yellow`, `chinese_lantern`, `coffee_cup`, `compass`, `crystal_ball`, `donut_a`, `donut_b`, `donut_c`, `drumstick`, `duck`, `dumbbell`, `fan_a`, `fan_b`, `fan_c`, `flower`, `gameboy`, `gift_box_blue`, `gift_box_purple`, `gift_box_red`, `gingerbread`, `guitar`, `handbag_a`, `handbag_b`, `handbag_c`, `ice_cream`, `journal`, `key`, `laptop`, `letter`, `lollipop`, `magnifier`, `medal`, `medal_star`, `microphone`, `onigiri`, `plant_cactus`, `plant_leaf`, `potion_green`, `potion_purple`, `potion_red`, `shield`, `smartphone`, `spear`, `switch`, `sword`, `telescope`, `textbook`, `tree_star`, `umbrella`, `wand`, `wreath`, `xmas_stocking`
 
-另外 `--item_r` / `--item_l` 皆可設為 `none`（不持道具，預設值），未計入以上 76 款計數。`chinese_lantern`(紅色中式燈籠)跟`candle_lantern`(西式蠟燭提燈，sumikko提供)是兩款視覺風格不同的獨立道具，選用時請注意風格區分。
+另外 `--item_r` / `--item_l` 皆可設為 `none`（不持道具，預設值），未計入以上 81 款計數。`chinese_lantern`(紅色中式燈籠)跟`candle_lantern`(西式蠟燭提燈，sumikko提供)是兩款視覺風格不同的獨立道具，選用時請注意風格區分。
 
-### 2. 頭部配件 ID (43 款，`--shape cat/devil` 時 `--headgear` 改指向下方第 5 節的貓咪/惡魔系列樣式)
-`antenna`, `apple`, `bear_ears`, `beret`, `bucket_hat`, `bunny_ears`, `cap`, `cap_black`, `cap_red`, `chef`, `cherry`, `cowboy_hat`, `cowboy_hat_brown`, `crown`, `fish`, `flower_crown`, `frog`, `grad`, `halo`, `hard_hat`, `headphones`, `ice_crown`, `jester`, `kabuto`, `kabuto_black`, `kabuto_red`, `magic_hat`, `mushroom`, `ninja`, `nurse`, `paper_boat`, `pirate`, `police`, `propeller`, `ribbon`, `santa`, `shiitake`, `sombrero`, `straw_hat`, `tophat`, `traffic_cone`, `viking`, `wizard`
+### 2. 頭部配件 ID (50 款，`--shape cat/devil` 時 `--headgear` 改指向下方第 5 節的貓咪/惡魔系列樣式)
+`antenna`, `apple`, `bear_ears`, `beret`, `bucket_hat`, `bunny_ears`, `cap`, `cap_black`, `cap_red`, `chef`, `cherry`, `cowboy_hat`, `cowboy_hat_brown`, `crown`, `fish`, `flower_crown`, `frog`, `grad`, `halo`, `hard_hat`, `headphones`, `ice_crown`, `jester`, `kabuto`, `kabuto_black`, `kabuto_red`, `magic_hat`, `mushroom`, `ninja`, `nurse`, `paper_boat`, `pirate`, `police`, `pompom_beanie`, `pompom_beanie_green`, `pompom_beanie_nordic`, `pompom_beanie_pink`, `pompom_beanie_stripe`, `propeller`, `reindeer_antlers`, `ribbon`, `santa`, `shiitake`, `sombrero`, `straw_hat`, `tophat`, `traffic_cone`, `viking`, `wizard`, `xmas_tree_hat`
 
-另外 `--headgear` 亦可設為 `none`（不佩戴頭飾，預設值），未計入以上 43 款計數。
+另外 `--headgear` 亦可設為 `none`（不佩戴頭飾，預設值），未計入以上 50 款計數。
 
-另有**花系列頭飾**（18 款，`--headgear bloom_<名稱>`，不計入上述 43 款）：`bloom_leaf`（單葉）、`bloom_sprout`（雙葉）、經典五色 `bloom_red`、`bloom_blue`、`bloom_white`、`bloom_pink`、`bloom_purple`，以及 `bloom_sakura`（櫻花）、`bloom_sunflower`（向日葵）、`bloom_daisy`（雛菊）、`bloom_tulip`（鬱金香）、`bloom_morning_glory`（牽牛花）、`bloom_rose`（玫瑰）、`bloom_cosmos`（波斯菊）、`bloom_lotus`（蓮花）、`bloom_poppy`（罌粟花）、`bloom_hydrangea`（繡球花）、`bloom_pansy`（三色堇）。花長在頭頂的短莖上，僅用於預設體型（`--shape default`）。
+另有**花系列頭飾**（18 款，`--headgear bloom_<名稱>`，不計入上述 50 款）：`bloom_leaf`（單葉）、`bloom_sprout`（雙葉）、經典五色 `bloom_red`、`bloom_blue`、`bloom_white`、`bloom_pink`、`bloom_purple`，以及 `bloom_sakura`（櫻花）、`bloom_sunflower`（向日葵）、`bloom_daisy`（雛菊）、`bloom_tulip`（鬱金香）、`bloom_morning_glory`（牽牛花）、`bloom_rose`（玫瑰）、`bloom_cosmos`（波斯菊）、`bloom_lotus`（蓮花）、`bloom_poppy`（罌粟花）、`bloom_hydrangea`（繡球花）、`bloom_pansy`（三色堇）。花長在頭頂的短莖上，僅用於預設體型（`--shape default`）。
 
 ### 3. 眼部配件 ID (`--eyewear`)
 `none`, `glasses`, `round_glasses`, `monocle`, `monocle_left`
