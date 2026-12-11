@@ -574,7 +574,8 @@ class CommandHandler:
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
-        self.notifier.notify(msg.source, 'matrix_connected', {'timestamp': timestamp, 'agent_name': target_agent})
+        if msg.source != 'octo_app':       # Octo App 通道不需要再傳「聽見了你的呼喚」文字,保留下方的頭像貼圖
+            self.notifier.notify(msg.source, 'matrix_connected', {'timestamp': timestamp, 'agent_name': target_agent})
         
         # 自動發送 Agent Avatar 貼圖
         avatar_dir = os.path.join(agent_dir, 'avatar')
