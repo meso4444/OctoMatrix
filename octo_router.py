@@ -581,7 +581,8 @@ Message from {MATRIX_USERNAME}:
 
     def _send_connected_ack(self, msg, target_agent, timestamp):
         agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
-        self.notifier.notify(msg.source, 'matrix_connected', {'timestamp': timestamp, 'agent_name': target_agent})
+        if msg.source != 'octo_app':       # the Octo App shows its own presence and the avatar sticker below is enough; no need to say the Octo heard the call
+            self.notifier.notify(msg.source, 'matrix_connected', {'timestamp': timestamp, 'agent_name': target_agent})
         
         # Automatically send Agent Avatar sticker
         avatar_dir = os.path.join(agent_dir, 'avatar')
