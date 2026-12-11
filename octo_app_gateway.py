@@ -967,7 +967,7 @@ class Gateway:
                 raw_len = FILE_MAX + 1
             if raw_len > FILE_MAX or raw_len == 0:
                 return web.json_response({'status': 'failed', 'error': 'file_too_large'}, status=413)
-            file = {'kind': str(file.get('kind', 'document'))[:16], 'name': str(file.get('name', 'file'))[:80], 'mime': str(file.get('mime', ''))[:60],
+            file = {'kind': str(file.get('kind', 'document'))[:16], 'name': str(file.get('name', 'file'))[:80], 'mime': str(file.get('mime', ''))[:127],
                     'caption': str(file.get('caption', ''))[:500], 'data': str(file['data'])}
             file['fmt'] = d.get('fmt') if d.get('fmt') in ('html', 'md') else None
         elif not text:
