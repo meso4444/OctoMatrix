@@ -940,7 +940,11 @@ class CommandHandler:
                         
             with zipfile.ZipFile(target_zip, 'r') as z:
                 z.extractall(avatar_dir)
-                
+
+            if for_abort:  # 中止時用掉的這份備份就是重塑前的狀態，還原後目前形象與它相同，留著會在 list 多出一個重複的「新版」，再重塑又備一份，5 個名額被同一版占滿、更早的舊形象被擠掉；刪掉，下次重塑會重新備份
+                try: os.remove(target_zip)
+                except OSError as e: logger.warning(f"⚠️ [Router] abort 後無法刪除已用掉的備份 {target_zip}: {e}")
+
             history_zips = sorted(
                 glob.glob(os.path.join(avatar_dir, "history_*.zip")),
                 key=os.path.getmtime
