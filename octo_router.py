@@ -949,7 +949,11 @@ Message from {MATRIX_USERNAME}:
                         
             with zipfile.ZipFile(target_zip, 'r') as z:
                 z.extractall(avatar_dir)
-                
+
+            if for_abort:  # on abort the backup just used is the state from before the renew; once restored the current avatar equals it, so keeping it shows a duplicate "new version" in the list and the next renew backs up the same state again, filling the 5 slots with one version and pushing out older ones; drop it, the next renew backs up again
+                try: os.remove(target_zip)
+                except OSError as e: logger.warning(f"⚠️ [Router] abort 後無法刪除已用掉的備份 {target_zip}: {e}")
+
             history_zips = sorted(
                 glob.glob(os.path.join(avatar_dir, "history_*.zip")),
                 key=os.path.getmtime
