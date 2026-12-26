@@ -33,6 +33,11 @@ import os, sys, io, re, zipfile, argparse, requests
 import math, subprocess, shutil, random, time
 from PIL import Image, ImageDraw
 
+try:      # shared module for the avatar parameter file (avatar_params.json); an old toolbox copy without it still generates, it just does not write the file
+    import octo_avatar_params as _avatar_params
+except Exception:
+    _avatar_params = None
+
 # ─── Phase 4: Cat / Devil shape library (merged from octo_generator_cat_series.py /
 # octo_generator_devil_series.py, merged directly into this file on 2026-07-20 at Kenzan's
 # instruction instead of a separate octo_generator_pro.py) ─────────────────────────────
@@ -2328,6 +2333,14 @@ def generate_all_avatars(
         arcname = 'base.webm' if mood == 'base' else f'emojis/{mood}.webm'
         archive_files[arcname] = data
         print(f' {len(data)//1024} KB → {arcname}')
+
+    # Write avatar_params.json from the parameters actually used for generation; it travels in the stage-one ZIP and sits under avatar/ after the router unpacks it (the website reads the look back from it)
+    if _avatar_params is not None:
+        try:
+            _p = _avatar_params.from_generator_args(body_rgb, shape, headgear, eyewear, item_r, item_l, blush_style, has_gold)
+            archive_files['avatar_params.json'] = (_avatar_params.dumps(_p) + '\n').encode('utf-8')
+        except Exception as e:
+            print(f'⚠️ [Generator v2] could not write avatar_params.json: {e}')
 
     # Stage one contains only base + expressions; the feed/play assets are generated and uploaded batch by batch by stage two in the background (see run_stage2)
     zip_bytes = _zip_files(archive_files)

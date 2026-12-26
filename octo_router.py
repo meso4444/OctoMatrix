@@ -396,13 +396,18 @@ class CommandHandler:
             if req_lower == 'abort':  # abort is not subject to the cooldown or the "generating" restriction
                 self._abort_avatar_renew(msg, target_agent)
                 return True
+            from_website = (msg.source == 'website')     # injected by the website: stay quiet towards the user when blocked; the outcome goes back to the website in the /inject response
             if not check_cooldown(target_agent, 'avatar_renew'):
-                self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> Operation cooling down, please try again later.'})
+                reply_ctx.inject_result = 'cooldown'
+                if not from_website:
+                    self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> Operation cooling down, please try again later.'})
                 return True
 
             # [Command Intercept] Check if it is a history management command
             if req_lower != 'list' and _stage_generating(target_agent):
-                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
+                reply_ctx.inject_result = 'generating'
+                if not from_website:
+                    self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
                 return True
             if req_lower == 'list':
                 self._list_avatar_backups(msg, target_agent)
@@ -414,6 +419,7 @@ class CommandHandler:
                 return True
                 
             if self._reject_if_blocked(msg, target_agent):
+                reply_ctx.inject_result = 'blocked'
                 return True
             # Generate Token expiring in 15 minutes (a full set takes about 7-9 minutes on a slow machine; it is only verified at upload time)
             token = str(uuid.uuid4())
@@ -430,7 +436,9 @@ class CommandHandler:
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', '\x1b[201~'])
             time.sleep(0.5)
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', 'Enter'], check=False)
-            self.notifier.notify(msg.source, 'custom', {'content': f'🎨 Assigned <b>[{target_agent}]</b> to update Avatar...'})
+            reply_ctx.inject_result = 'accepted'
+            if not from_website:
+                self.notifier.notify(msg.source, 'custom', {'content': f'🎨 Assigned <b>[{target_agent}]</b> to update Avatar...'})
             return True
         elif is_cmd(cmd_content, '/feed'):
             return self._handle_feed(msg, target_agent, content)
@@ -716,7 +724,7 @@ Message from {MATRIX_USERNAME}:
     def _reject_if_blocked(self, msg, target_agent):
         if not self._agent_blocked(msg, target_agent):
             return False
-        if msg.source not in ['awake', 'reaper_idle']:
+        if msg.source not in ['awake', 'reaper_idle', 'website']:
             self.notifier.notify(msg.source, 'custom', {'content': f'🐚 <b>{target_agent}</b> is waking the deep-sea echoes, listening quietly...'})
             agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
             sleepy_webm = os.path.join(agent_dir, 'avatar/emojis/sleepy.webm')
@@ -1168,6 +1176,7 @@ def inject():
             return jsonify({"status": "failed", "error": "unknown target_agent"}), 400
         meta['target_agent'] = canonical
     msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=meta)
+    reply_ctx.inject_result = None
 
     # 📸 Multimedia path logging
     if 'local_path' in msg.metadata:
@@ -1175,9 +1184,45 @@ def inject():
 
     try:
         success = handler.handle(msg)
+        result = getattr(reply_ctx, 'inject_result', None)
     finally:
         reply_ctx.agent = None          # Flask threads are reused: do not leave it for the next request
-    return jsonify({"status": "success" if success else "failed"}), 200
+        reply_ctx.inject_result = None
+    resp = {"status": "success" if success else "failed"}
+    if msg.source == 'website' and result:       # website injection: report why it was accepted or blocked (accepted/cooldown/blocked/generating); responses to other sources are unchanged
+        resp["result"] = result
+    return jsonify(resp), 200
+
+def _avatar_params_module():
+    path = os.path.join(script_dir, 'tools', 'avatar')
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import octo_avatar_params
+    return octo_avatar_params
+
+
+@app.route('/api/internal/avatar/params', methods=['GET'])
+def get_avatar_params():
+    """Website read-back of the look: reads only the fixed path agent_home/<name>/avatar/avatar_params.json (written by the generator from the parameters it used), validates and normalises it, no side effects."""
+    agent_name = request.args.get('agent', '')
+    if agent_name not in [a['name'] for a in AGENTS]:
+        return jsonify({"status": "failed", "error": "Unknown agent"}), 400
+    path = os.path.join(AGENT_HOME_BASE, agent_name, 'avatar', 'avatar_params.json')
+    if os.path.islink(path) or not os.path.isfile(path):
+        return jsonify({"status": "none"}), 404
+    try:
+        mtime = int(os.path.getmtime(path))
+        with open(path, 'rb') as f:
+            raw = f.read(4097)
+    except OSError as e:
+        logger.warning(f"⚠️ [Router] Failed to read avatar_params.json of {agent_name}: {e}")
+        return jsonify({"status": "failed", "error": "read failed"}), 500
+    P = _avatar_params_module()
+    params, errors = P.parse_and_validate(raw)
+    if errors:
+        return jsonify({"status": "invalid", "errors": errors, "updated_at": mtime}), 422
+    return jsonify({"status": "success", "agent": agent_name, "params": params, "updated_at": mtime, "cv": params.get('cv', '')}), 200
+
 
 @app.route('/api/internal/avatar/update', methods=['POST'])
 def update_avatar():

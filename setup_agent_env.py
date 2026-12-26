@@ -112,7 +112,9 @@ def setup_agent_dirs(agent_config, script_dir):
         ('tools/avatar/octo_generator.py', 'octo_generator.py'),
         ('tools/avatar/octo_generator_feed.py', 'octo_generator_feed.py'),
         ('tools/avatar/octo_generator_play.py', 'octo_generator_play.py'),
-        ('tools/avatar/octo_item_engine.py', 'octo_item_engine.py')
+        ('tools/avatar/octo_item_engine.py', 'octo_item_engine.py'),
+        ('tools/avatar/octo_avatar_params.py', 'octo_avatar_params.py'),
+        ('tools/avatar/avatar_catalog.json', 'avatar_catalog.json')
     ]
     for src_rel, dst_name in tools_to_copy:
         src = os.path.join(script_dir, src_rel)
@@ -348,6 +350,46 @@ def _venv_bootstrap_script(is_docker):
         'sed -i \'s/^include-system-site-packages = false/include-system-site-packages = true/\' .venv/pyvenv.cfg 2>/dev/null || true\n'
     )
 
+AVATAR_TASK_MARKER = "=== Visual Identity Construction Task ==="
+
+
+def avatar_seed_block(agent_config, script_dir, home_path):
+    """Look parameters the user picked at subscription time (avatar_params on the octopus in config): if they validate and the octopus has no avatar yet,
+    return the "generate from these parameters" paragraph for the spec-generation prompt; otherwise return '' (the octopus designs its own look).
+    Validation uses the shared whitelist module; a failure only prints a warning and never stops the start."""
+    raw = agent_config.get('avatar_params')
+    if not raw:
+        return ''
+    if any(os.path.exists(os.path.join(home_path, 'avatar', f)) for f in ('base.webm', 'base.png')):
+        return ''      # already has an avatar (e.g. a /fix restart): do not regenerate from the seed
+    try:
+        avatar_dir = os.path.join(script_dir, 'tools', 'avatar')
+        if avatar_dir not in sys.path:
+            sys.path.insert(0, avatar_dir)
+        import octo_avatar_params as P
+        params, errors = P.validate(raw)
+    except Exception as e:
+        print(f"   ⚠️ avatar_params of {agent_config.get('name')} could not be validated ({e}); the octopus will design its own look")
+        return ''
+    if errors:
+        print(f"   ⚠️ avatar_params of {agent_config.get('name')} failed validation; the octopus will design its own look: {'; '.join(errors)}")
+        return ''
+    return (
+        "After completing the customized self-awareness writing, generate your avatar. Your look parameters were chosen by the user, not by you:\n"
+        f"{P.dumps(params)}\n"
+        "Run the following command exactly as written (do not add, remove or change any parameter, and do not change your own name); creating your avatar for the first time does not require a token:\n"
+        f"{P.generator_command(params)}\n"
+        'After the command prints the success message, present the result to the user as described in "Final Showcase" in ./knowledge/AGENT_AVATAR_GUIDE.md.'
+    )
+
+
+def with_avatar_seed(gen_template, seed_block):
+    """Replace the "Visual Identity Construction Task" section of the spec-generation prompt with the generate-from-parameters paragraph; return the template unchanged if there is no seed or no marker."""
+    if seed_block and AVATAR_TASK_MARKER in gen_template:
+        return gen_template.split(AVATAR_TASK_MARKER, 1)[0] + AVATAR_TASK_MARKER + "\n" + seed_block + "\n"
+    return gen_template
+
+
 def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     sys.path.append(script_dir)
     from config import COLLABORATION_GROUPS, SYS_PREFIX, AGENT_PASSWORD
@@ -362,6 +404,7 @@ def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     template_path = os.path.join(script_dir, 'agent_rule_gen_template.txt')
     with open(template_path, 'r') as f:
         gen_template = f.read()
+    gen_template = with_avatar_seed(gen_template, avatar_seed_block(agent_config, script_dir, home_path))
 
     collab_context_lines = []
     for grp in COLLABORATION_GROUPS:
