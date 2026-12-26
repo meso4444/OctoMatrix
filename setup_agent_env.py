@@ -110,7 +110,9 @@ def setup_agent_dirs(agent_config, script_dir):
         ('tools/avatar/octo_generator.py', 'octo_generator.py'),
         ('tools/avatar/octo_generator_feed.py', 'octo_generator_feed.py'),
         ('tools/avatar/octo_generator_play.py', 'octo_generator_play.py'),
-        ('tools/avatar/octo_item_engine.py', 'octo_item_engine.py')
+        ('tools/avatar/octo_item_engine.py', 'octo_item_engine.py'),
+        ('tools/avatar/octo_avatar_params.py', 'octo_avatar_params.py'),
+        ('tools/avatar/avatar_catalog.json', 'avatar_catalog.json')
     ]
     for src_rel, dst_name in tools_to_copy:
         src = os.path.join(script_dir, src_rel)
@@ -341,6 +343,45 @@ def _venv_bootstrap_script(is_docker):
         'sed -i \'s/^include-system-site-packages = false/include-system-site-packages = true/\' .venv/pyvenv.cfg 2>/dev/null || true\n'
     )
 
+AVATAR_TASK_MARKER = "=== 視覺形象建構任務 ==="
+
+
+def avatar_seed_block(agent_config, script_dir, home_path):
+    """訂閱初始化時用戶指定的形象參數(config 裡該奧可托的 avatar_params):驗證通過、且這隻奧可托還沒有頭像,就回傳要放進
+    規範生成提示的『依參數生成』段落;否則回傳空字串(維持由奧可托自選形象)。驗證用共用白名單模組,不通過就只印警告,不讓啟動失敗。"""
+    raw = agent_config.get('avatar_params')
+    if not raw:
+        return ''
+    if any(os.path.exists(os.path.join(home_path, 'avatar', f)) for f in ('base.webm', 'base.png')):
+        return ''      # 已有頭像(例如 /fix 重啟):不再用種子重生成
+    try:
+        avatar_dir = os.path.join(script_dir, 'tools', 'avatar')
+        if avatar_dir not in sys.path:
+            sys.path.insert(0, avatar_dir)
+        import octo_avatar_params as P
+        params, errors = P.validate(raw)
+    except Exception as e:
+        print(f"   ⚠️ {agent_config.get('name')} 的 avatar_params 無法驗證({e}),改由奧可托自選形象")
+        return ''
+    if errors:
+        print(f"   ⚠️ {agent_config.get('name')} 的 avatar_params 驗證失敗,改由奧可托自選形象: {'; '.join(errors)}")
+        return ''
+    return (
+        "完成客製化的自我認知撰寫後,請生成你的 avatar。你的形象參數已由用戶指定,不是由你決定:\n"
+        f"{P.dumps(params)}\n"
+        "請原樣執行下列指令(不得增減或改動任何參數,也不要更改你自己的名字);Avatar 初次建立不需要 token:\n"
+        f"{P.generator_command(params)}\n"
+        "指令輸出「表情更新成功」後,再依 ./knowledge/AGENT_AVATAR_GUIDE.md 的「最終成果展示」向使用者展示成果。"
+    )
+
+
+def with_avatar_seed(gen_template, seed_block):
+    """把規範生成提示的「視覺形象建構任務」段換成依參數生成;沒有種子段落或模板裡找不到標記就原樣回傳。"""
+    if seed_block and AVATAR_TASK_MARKER in gen_template:
+        return gen_template.split(AVATAR_TASK_MARKER, 1)[0] + AVATAR_TASK_MARKER + "\n" + seed_block + "\n"
+    return gen_template
+
+
 def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     sys.path.append(script_dir)
     from config import COLLABORATION_GROUPS, SYS_PREFIX, AGENT_PASSWORD
@@ -355,6 +396,7 @@ def spawn_agent(agent_config, script_dir, session_name, is_first=False):
     template_path = os.path.join(script_dir, 'agent_rule_gen_template.txt')
     with open(template_path, 'r') as f:
         gen_template = f.read()
+    gen_template = with_avatar_seed(gen_template, avatar_seed_block(agent_config, script_dir, home_path))
 
     collab_context_lines = []
     for grp in COLLABORATION_GROUPS:

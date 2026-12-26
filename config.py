@@ -287,6 +287,7 @@ AVATAR_RENEW_PROMPT = f"""{SYS_PREFIX}
 本次任務授權 Token 15 分鐘內有效：{{token}}
 
 執行規則：
+0. 若上方「具體需求」是一行形象參數 JSON(含 v、cv、color、shape、headgear、eyewear、item_r、item_l、blush、gold 欄位),代表系統已驗證過:請略過第 1 條的能力比對,逐欄對應到 octo_generator.py 的旗標且不得自行改動任何值:color→--color R G B、shape→--shape、headgear→--headgear、eyewear→--eyewear、item_r→--item_r、item_l→--item_l、blush→--blush_style、gold 為 true 時加上 --gold(cv 不需要);並且不要更改你自己的名字。
 1. 請先比對需求與 AGENT_AVATAR_GUIDE.md / octo_generator.py 目前支援的能力邊界。若需求不受支援（例如寫實人類相片、血腥、或生成器沒有的裝備），請保持你的角色性格溫和說明無法支援，並主動提供 1-2 個系統可支援的相近替代方案，在使用者同意前不得執行任何產圖指令。
 2. 若需求合規，僅能且必須使用原生 `toolbox/octo_generator.py` 進行生成；絕對禁止使用其他腳本、絕對禁止另外撰寫新的 Python/Shell 腳本產圖，也絕對禁止對 `octo_generator.py` 進行任何複製、修改或覆寫。呼叫腳本時請參照 `knowledge/AGENT_AVATAR_GUIDE.md` 中的指令範例設定各項參數，並務必附上上方的授權 Token。
 3. 指令輸出「表情更新成功」後(此時形象與全部表情已上傳完成)，向 {MATRIX_USERNAME} 回報形象更新結果，並附上最新生成的心情貼圖展示。餵食/玩耍素材會由生成器在背景自動陸續完成，完成時系統會直接通知用戶，你不需要等待，也不要重複執行生成指令。

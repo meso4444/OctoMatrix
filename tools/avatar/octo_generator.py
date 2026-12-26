@@ -33,6 +33,11 @@ import os, sys, io, re, zipfile, argparse, requests
 import math, subprocess, shutil, random, time
 from PIL import Image, ImageDraw
 
+try:      # 形象參數檔(avatar_params.json)的共用模組;舊的 toolbox 副本沒有它時,生成照常進行、只是不寫參數檔
+    import octo_avatar_params as _avatar_params
+except Exception:
+    _avatar_params = None
+
 # ─── Phase 4: Cat／Devil 造型庫（併入自 octo_generator_cat_series.py／
 # octo_generator_devil_series.py，2026-07-20 依 Kenzan 指示直接併入本檔，不另開
 # octo_generator_pro.py）──────────────────────────────────────────────────────
@@ -2325,6 +2330,14 @@ def generate_all_avatars(
         arcname = 'base.webm' if mood == 'base' else f'emojis/{mood}.webm'
         archive_files[arcname] = data
         print(f' {len(data)//1024} KB → {arcname}')
+
+    # 依「實際用來生成」的參數寫 avatar_params.json,隨階段一的 ZIP 上傳,router 解包後在 avatar/ 下(官網讀回形象時用)
+    if _avatar_params is not None:
+        try:
+            _p = _avatar_params.from_generator_args(body_rgb, shape, headgear, eyewear, item_r, item_l, blush_style, has_gold)
+            archive_files['avatar_params.json'] = (_avatar_params.dumps(_p) + '\n').encode('utf-8')
+        except Exception as e:
+            print(f'⚠️ [Generator v2] 未能寫入 avatar_params.json: {e}')
 
     # 階段一只含 base + 表情;餵食/玩耍素材由階段二在背景逐批生成並上傳(見 run_stage2)
     zip_bytes = _zip_files(archive_files)

@@ -393,13 +393,18 @@ class CommandHandler:
             if req_lower == 'abort':  # 中止不受冷卻與「生成中」限制
                 self._abort_avatar_renew(msg, target_agent)
                 return True
+            from_website = (msg.source == 'website')     # 官網代為注入:被擋時不打擾用戶,結果由 /inject 的回應告訴官網
             if not check_cooldown(target_agent, 'avatar_renew'):
-                self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> 操作冷卻中，請稍後再試。'})
+                reply_ctx.inject_result = 'cooldown'
+                if not from_website:
+                    self.notifier.notify(msg.source, 'custom', {'content': f'⏳ <b>[{target_agent}]</b> 操作冷卻中，請稍後再試。'})
                 return True
 
             # [指令攔截] 檢查是否為歷史管理指令
             if req_lower != 'list' and _stage_generating(target_agent):
-                self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
+                reply_ctx.inject_result = 'generating'
+                if not from_website:
+                    self.notifier.notify(msg.source, 'custom', {'content': config.AVATAR_RENEW_GENERATING.format(agent=target_agent)})
                 return True
             if req_lower == 'list':
                 self._list_avatar_backups(msg, target_agent)
@@ -411,6 +416,7 @@ class CommandHandler:
                 return True
                 
             if self._reject_if_blocked(msg, target_agent):
+                reply_ctx.inject_result = 'blocked'
                 return True
             # 產生 15 分鐘後過期的 Token(生成慢的機器全套約 7-9 分鐘,上傳時才驗證)
             token = str(uuid.uuid4())
@@ -427,7 +433,9 @@ class CommandHandler:
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', '\x1b[201~'])
             time.sleep(0.5)
             subprocess.run(['tmux', 'send-keys', '-t', f'{TMUX_SESSION_NAME}:{target_agent}', 'Enter'], check=False)
-            self.notifier.notify(msg.source, 'custom', {'content': f'🎨 已指派 <b>[{target_agent}]</b> 進行 Avatar 更新任務...'})
+            reply_ctx.inject_result = 'accepted'
+            if not from_website:
+                self.notifier.notify(msg.source, 'custom', {'content': f'🎨 已指派 <b>[{target_agent}]</b> 進行 Avatar 更新任務...'})
             return True
         elif is_cmd(cmd_content, '/feed'):
             return self._handle_feed(msg, target_agent, content)
@@ -707,7 +715,7 @@ class CommandHandler:
     def _reject_if_blocked(self, msg, target_agent):
         if not self._agent_blocked(msg, target_agent):
             return False
-        if msg.source not in ['awake', 'reaper_idle']:
+        if msg.source not in ['awake', 'reaper_idle', 'website']:
             self.notifier.notify(msg.source, 'custom', {'content': f'🐚 <b>{target_agent}</b> 正在喚醒深海回音，靜靜聆聽……'})
             agent_dir = os.path.join(AGENT_HOME_BASE, target_agent)
             sleepy_webm = os.path.join(agent_dir, 'avatar/emojis/sleepy.webm')
@@ -1156,6 +1164,7 @@ def inject():
             return jsonify({"status": "failed", "error": "unknown target_agent"}), 400
         meta['target_agent'] = canonical
     msg = MCMessage(source=data['source'], user_id=data['user_id'], username=data.get('username', 'User'), content=data['content'], metadata=meta)
+    reply_ctx.inject_result = None
     
     # 📸 多媒體路徑日誌
     if 'local_path' in msg.metadata:
@@ -1163,9 +1172,45 @@ def inject():
         
     try:
         success = handler.handle(msg)
+        result = getattr(reply_ctx, 'inject_result', None)
     finally:
         reply_ctx.agent = None          # Flask 執行緒會被重複使用，避免殘留到下一個請求
-    return jsonify({"status": "success" if success else "failed"}), 200
+        reply_ctx.inject_result = None
+    resp = {"status": "success" if success else "failed"}
+    if msg.source == 'website' and result:       # 官網注入:回報被接受或被擋下的原因(accepted/cooldown/blocked/generating),其他來源的回應不變
+        resp["result"] = result
+    return jsonify(resp), 200
+
+def _avatar_params_module():
+    path = os.path.join(script_dir, 'tools', 'avatar')
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import octo_avatar_params
+    return octo_avatar_params
+
+
+@app.route('/api/internal/avatar/params', methods=['GET'])
+def get_avatar_params():
+    """官網讀回形象參數:只讀固定路徑 agent_home/<名字>/avatar/avatar_params.json(生成器依實際參數寫的),驗證並標準化後回傳,無副作用。"""
+    agent_name = request.args.get('agent', '')
+    if agent_name not in [a['name'] for a in AGENTS]:
+        return jsonify({"status": "failed", "error": "Unknown agent"}), 400
+    path = os.path.join(AGENT_HOME_BASE, agent_name, 'avatar', 'avatar_params.json')
+    if os.path.islink(path) or not os.path.isfile(path):
+        return jsonify({"status": "none"}), 404
+    try:
+        mtime = int(os.path.getmtime(path))
+        with open(path, 'rb') as f:
+            raw = f.read(4097)
+    except OSError as e:
+        logger.warning(f"⚠️ [Router] 讀取 {agent_name} 的 avatar_params.json 失敗: {e}")
+        return jsonify({"status": "failed", "error": "read failed"}), 500
+    P = _avatar_params_module()
+    params, errors = P.parse_and_validate(raw)
+    if errors:
+        return jsonify({"status": "invalid", "errors": errors, "updated_at": mtime}), 422
+    return jsonify({"status": "success", "agent": agent_name, "params": params, "updated_at": mtime, "cv": params.get('cv', '')}), 200
+
 
 @app.route('/api/internal/avatar/update', methods=['POST'])
 def update_avatar():
